@@ -497,3 +497,15 @@ test("customer forms and staff sign-in meet automated WCAG A/AA checks", async (
     ).toEqual([]);
   }
 });
+
+test("the home rate card takes customers to Xerox ordering and full rates", async ({ page }) => {
+  await page.goto("/");
+  const rates = page.getByRole("complementary", { name: "Counter rates" });
+  await expect(rates.getByText(/₹2/)).toBeVisible();
+  await expect(rates.getByText(/₹5/)).toBeVisible();
+  await rates.getByRole("link", { name: "Start a Xerox order" }).click();
+  await expect(page).toHaveURL(/\/print\?service=xerox$/);
+  await page.goBack();
+  await rates.getByRole("link", { name: "All printing rates" }).click();
+  await expect(page).toHaveURL(/\/services\?section=rates$/);
+});

@@ -35,11 +35,11 @@ const shortcuts = [
 ];
 export default function Home() {
   return (
-    <main className="desk-page">
+    <main className="desk-page storefront-home">
       <div className="desk-hero">
         <div className="hero-intro">
           <p className="eyebrow">
-            <i /> A&amp;A / Online services
+            <i /> Printing, Xerox &amp; document services
           </p>
           <h1>
             Service counter
@@ -48,8 +48,8 @@ export default function Home() {
             </span>
           </h1>
           <p className="intro-copy">
-            Send a document for printing or Xerox, choose your finishing, and
-            track it through collection.
+            Send your files, choose your print and finishing options, and check
+            when your order is ready to collect.
           </p>
           <div className="actions">
             <Link className="btn-primary" to="/print">
@@ -62,16 +62,11 @@ export default function Home() {
         </div>
         <aside className="rate-folio" aria-label="Counter rates">
           <div className="folio-top">
-            <span>PRESS / 01</span>
-            <span aria-hidden="true" className="ink-strip">
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
+            <span>A&amp;A rate card</span>
+            <ScanLine size={21} strokeWidth={1.5} aria-hidden="true" />
           </div>
           <div className="folio-mid">
-            <span className="folio-label">Standard rates</span>
+            <span className="folio-label">Standard black-and-white rates</span>
             <strong>Print &amp; copy</strong>
           </div>
           <dl>
@@ -88,9 +83,14 @@ export default function Home() {
               </dd>
             </div>
           </dl>
-          <Link to="/services?section=rates" className="folio-link">
-            All printing rates <ArrowRight size={15} />
-          </Link>
+          <div className="folio-actions">
+            <Link to="/print?service=xerox" className="folio-link">
+              Start a Xerox order <ArrowRight size={15} />
+            </Link>
+            <Link to="/services?section=rates" className="folio-link">
+              All printing rates <ArrowRight size={15} />
+            </Link>
+          </div>
         </aside>
       </div>
       <section className="home-section" aria-labelledby="services-heading">
