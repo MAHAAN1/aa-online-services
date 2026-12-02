@@ -1,6 +1,16 @@
+import { failure } from "../security/safe-log.js";
+import { rollbackUnpublished } from "../services/rollback.js";
 import express from "express";
 import crypto from "crypto";
-import multer from "multer";
+import {
+  uploads,
+  signedLifetime,
+  retentionDeadline,
+  shortText,
+  trackArgs,
+} from "../security/uploads.js";
+import { issueCheckout } from "../security/tokens.js";
+import { applicationQuote } from "../security/quotes.js";
 
 import { supabase } from "../services/supabase.js";
 import adminAuth from "../middleware/adminAuth.js";
@@ -8,36 +18,6 @@ import adminAuth from "../middleware/adminAuth.js";
 const router = express.Router();
 
 const BUCKET = "aa-order-documents";
-
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const MAX_FILES = 20;
-
-const ALLOWED_TYPES = new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-]);
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: MAX_FILE_SIZE,
-    files: MAX_FILES,
-  },
-  fileFilter(req, file, cb) {
-    if (!ALLOWED_TYPES.has(file.mimetype)) {
-      return cb(
-        new Error(
-          "Only PDF, JPG, PNG, DOC and DOCX files are allowed."
-        )
-      );
-    }
-
-    cb(null, true);
-  },
-});
 
 const APPLICATION_STATUSES = [
   "documents_pending",
@@ -51,19 +31,8 @@ const APPLICATION_STATUSES = [
   "cancelled",
 ];
 
-const normalizeNumber = (value, fallback = 0) => {
-  const number = Number(value);
-
-  return Number.isFinite(number)
-    ? number
-    : fallback;
-};
-
 const clean = (value) =>
-  typeof value === "string"
-    ? value.trim()
-    : value ?? null;
-
+  typeof value === "string" ? value.trim() : (value ?? null);
 
 /*
 |--------------------------------------------------------------------------
@@ -78,254 +47,231 @@ const clean = (value) =>
 |
 */
 
-router.post(
-  "/create",
-  upload.array("documents", MAX_FILES),
-  async (req, res) => {
-    const uploadedPaths = [];
+router.get("/quote", (req, res) => {
+  const { application_type, application_name, notification_number } = req.query;
+  const pricing = applicationQuote(
+    application_type,
+    application_name,
+    notification_number,
+  );
+  return pricing
+    ? res.json({ status: "ok", pricing })
+    : res
+        .status(409)
+        .json({
+          status: "error",
+          message:
+            "This application does not have a verified fee. Please send an enquiry.",
+        });
+});
 
-    try {
-      const {
-        customer_name,
-        phone,
-        customer_email,
+router.post("/create", uploads, async (req, res) => {
+  const uploadedPaths = [];
+  let unpublishedId;
 
-        application_type,
-        application_name,
-        notification_number,
-        notification_pdf_url,
+  try {
+    const {
+      customer_name,
+      phone,
+      customer_email,
 
-        application_start_date,
-        application_end_date,
+      application_type,
+      application_name,
+      notification_number,
 
-        government_fee = 0,
-        service_fee = 100,
+      application_start_date,
+      application_end_date,
 
-        customer_details = "{}",
-        document_requirements = "[]",
-      } = req.body;
+      government_fee,
+      service_fee,
 
-      /*
+      document_requirements = "[]",
+    } = req.body;
+
+    /*
       |--------------------------------------------------------------------------
       | VALIDATION
       |--------------------------------------------------------------------------
       */
 
-      if (
-        !clean(customer_name) ||
-        !clean(phone)
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Customer name and phone are required.",
-        });
-      }
+    if (
+      !shortText(customer_name) ||
+      !shortText(phone, 12) ||
+      (customer_email && !shortText(customer_email, 254))
+    ) {
+      return res.status(400).json({
+        status: "error",
+        message: "Customer name and phone are required.",
+      });
+    }
 
-      if (
-        !/^[0-9]{10}$/.test(
-          clean(phone)
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Please enter a valid 10-digit phone number.",
-        });
-      }
+    if (!/^[0-9]{10}$/.test(clean(phone))) {
+      return res.status(400).json({
+        status: "error",
+        message: "Please enter a valid 10-digit phone number.",
+      });
+    }
 
-      if (
-        customer_email &&
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
-          clean(customer_email)
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Please enter a valid email address.",
-        });
-      }
+    if (
+      customer_email &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(customer_email))
+    ) {
+      return res.status(400).json({
+        status: "error",
+        message: "Please enter a valid email address.",
+      });
+    }
 
-      if (
-        !["job", "scholarship"].includes(
-          application_type
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid application type.",
-        });
-      }
+    if (!["job", "scholarship"].includes(application_type)) {
+      return res.status(400).json({
+        status: "error",
+        message: "Invalid application type.",
+      });
+    }
 
-      if (!clean(application_name)) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Application name is required.",
-        });
-      }
+    if (!shortText(application_name, 300)) {
+      return res.status(400).json({
+        status: "error",
+        message: "Application name is required.",
+      });
+    }
 
-      if (
-        !req.files ||
-        req.files.length === 0
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Please upload the required documents.",
-        });
-      }
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({
+        status: "error",
+        message: "Please upload the required documents.",
+      });
+    }
 
-      /*
+    /*
       |--------------------------------------------------------------------------
       | PARSE JSON DATA
       |--------------------------------------------------------------------------
       */
 
-      let parsedCustomerDetails = {};
-      let parsedRequirements = [];
+    let parsedRequirements;
+    try {
+      parsedRequirements =
+        typeof document_requirements === "string"
+          ? JSON.parse(document_requirements)
+          : document_requirements || [];
+    } catch {
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid document requirements." });
+    }
 
-      try {
-        parsedCustomerDetails =
-          typeof customer_details === "string"
-            ? JSON.parse(customer_details)
-            : customer_details || {};
-      } catch {
-        parsedCustomerDetails = {};
-      }
-
-      try {
-        parsedRequirements =
-          typeof document_requirements === "string"
-            ? JSON.parse(document_requirements)
-            : document_requirements || [];
-      } catch {
-        parsedRequirements = [];
-      }
-
-      /*
+    /*
       |--------------------------------------------------------------------------
       | APPLICATION NUMBER
       |--------------------------------------------------------------------------
       */
 
-      const randomPart = crypto
-        .randomBytes(3)
-        .toString("hex")
-        .toUpperCase();
+    if (
+      !Array.isArray(parsedRequirements) ||
+      parsedRequirements.length > 20 ||
+      parsedRequirements.some(
+        (v) =>
+          !v ||
+          typeof v !== "object" ||
+          (v.name && !shortText(v.name, 200)) ||
+          (v.category && !shortText(v.category, 100)),
+      )
+    )
+      return res
+        .status(400)
+        .json({ status: "error", message: "Invalid document requirements." });
+    const randomPart = crypto.randomBytes(12).toString("hex").toUpperCase();
 
-      const datePart = new Date()
-        .toISOString()
-        .slice(0, 10)
-        .replaceAll("-", "");
+    const datePart = new Date().toISOString().slice(0, 10).replaceAll("-", "");
 
-      const orderNumber =
-        `AA-APP-${datePart}-${randomPart}`;
+    const orderNumber = `AA-APP-${datePart}-${randomPart}`;
 
-      /*
+    /*
       |--------------------------------------------------------------------------
       | FEES
       |--------------------------------------------------------------------------
       */
 
-      const governmentFeeValue =
-        Math.max(
-          0,
-          normalizeNumber(
-            government_fee
-          )
-        );
-
-      const serviceFeeValue =
-        Math.max(
-          0,
-          normalizeNumber(
-            service_fee,
-            100
-          )
-        );
-
-      const totalAmount =
-        governmentFeeValue +
-        serviceFeeValue;
-
-      /*
+    const pricing = applicationQuote(
+      application_type,
+      application_name,
+      notification_number,
+    );
+    if (!pricing)
+      return res
+        .status(409)
+        .json({
+          status: "error",
+          message:
+            "This application does not have a verified fee. Please send an enquiry.",
+        });
+    const {
+      government_fee: governmentFeeValue,
+      service_fee: serviceFeeValue,
+      total_amount: totalAmount,
+    } = pricing;
+    if (
+      typeof government_fee !== "string" ||
+      typeof service_fee !== "string" ||
+      Number(government_fee) !== governmentFeeValue ||
+      Number(service_fee) !== serviceFeeValue
+    )
+      return res
+        .status(409)
+        .json({
+          status: "error",
+          message: "The approved fee changed. Refresh the application quote.",
+        });
+    const deleteAt = retentionDeadline();
+    /*
       |--------------------------------------------------------------------------
       | UPLOAD DOCUMENTS
       |--------------------------------------------------------------------------
       */
 
-      const uploadedDocuments = [];
+    const uploadedDocuments = [];
 
-      for (
-        let index = 0;
-        index < req.files.length;
-        index++
-      ) {
-        const file = req.files[index];
+    for (let index = 0; index < req.files.length; index++) {
+      const file = req.files[index];
 
-        const safeFileName =
-          file.originalname.replace(
-            /[^a-zA-Z0-9._-]/g,
-            "_"
-          );
+      const safeFileName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
 
-        const storagePath =
-          `applications/${orderNumber}/${Date.now()}-${index}-${safeFileName}`;
+      const storagePath = `applications/${orderNumber}/${Date.now()}-${index}-${safeFileName}`;
 
-        const {
-          error: uploadError,
-        } = await supabase.storage
-          .from(BUCKET)
-          .upload(
-            storagePath,
-            file.buffer,
-            {
-              contentType:
-                file.mimetype ||
-                "application/octet-stream",
-              upsert: false,
-            }
-          );
-
-        if (uploadError) {
-          throw uploadError;
-        }
-
-        uploadedPaths.push(storagePath);
-
-        const requirement =
-          parsedRequirements[index] || {};
-
-        uploadedDocuments.push({
-          original_name:
-            file.originalname,
-
-          storage_path:
-            storagePath,
-
-          file_type:
-            file.mimetype || null,
-
-          file_size:
-            file.size || null,
-
-          required_document_name:
-            requirement.name ||
-            file.originalname,
-
-          document_category:
-            requirement.category ||
-            "application",
-
-          is_application_document:
-            true,
+      const { error: uploadError } = await supabase.storage
+        .from(BUCKET)
+        .upload(storagePath, file.buffer, {
+          contentType: file.mimetype || "application/octet-stream",
+          upsert: false,
         });
+
+      if (uploadError) {
+        throw uploadError;
       }
 
-      /*
+      uploadedPaths.push(storagePath);
+
+      const requirement = parsedRequirements[index] || {};
+
+      uploadedDocuments.push({
+        original_name: file.originalname,
+
+        storage_path: storagePath,
+
+        file_type: file.mimetype || null,
+
+        file_size: file.size || null,
+
+        required_document_name: requirement.name || file.originalname,
+
+        document_category: requirement.category || "application",
+
+        is_application_document: true,
+      });
+    }
+
+    /*
       |--------------------------------------------------------------------------
       | CREATE ORDER
       |--------------------------------------------------------------------------
@@ -335,244 +281,188 @@ router.post(
       |
       */
 
-      const {
-        data: order,
-        error: orderError,
-      } = await supabase
-        .from("orders")
-        .insert({
-          order_number:
-            orderNumber,
+    const { data: order, error: orderError } = await supabase
+      .from("orders")
+      .insert({
+        order_number: orderNumber,
 
-          customer_name:
-            clean(customer_name),
+        customer_name: clean(customer_name),
 
-          phone:
-            clean(phone),
+        phone: clean(phone),
 
-          customer_email:
-            clean(customer_email),
+        customer_email: clean(customer_email),
 
-          service_id:
-            null,
+        service_id: null,
 
-          service:
-            application_type === "job"
-              ? "Government Job Application"
-              : "Scholarship Application",
+        service:
+          application_type === "job"
+            ? "Government Job Application"
+            : "Scholarship Application",
 
-          copies:
-            1,
+        copies: 1,
 
-          color_mode:
-            "bw",
+        color_mode: "bw",
 
-          sides:
-            "single",
+        sides: "single",
 
-          lamination:
-            false,
+        lamination: false,
 
-          spiral_binding:
-            false,
+        spiral_binding: false,
 
-          notes:
-            `${application_name} | Application Service`,
+        notes: `${application_name} | Application Service`,
 
-          status:
-            "received",
+        status: "received",
 
-          payment_status:
-            "pending",
+        payment_status: "pending",
 
-          amount:
-            totalAmount,
+        amount: totalAmount,
 
-          document_path:
-            uploadedDocuments[0]?.storage_path ||
-            null,
-        })
-        .select()
-        .single();
+        delete_at: deleteAt,
+        document_path: uploadedDocuments[0]?.storage_path || null,
+      })
+      .select()
+      .single();
 
-      if (orderError) {
-        throw orderError;
-      }
+    if (orderError) throw orderError;
+    unpublishedId = order.id;
 
-      /*
+    /*
       |--------------------------------------------------------------------------
       | CREATE APPLICATION
       |--------------------------------------------------------------------------
       */
 
-      const {
-        data: application,
-        error: applicationError,
-      } = await supabase
-        .from("service_applications")
-        .insert({
-          order_id:
-            order.id,
+    const { data: application, error: applicationError } = await supabase
+      .from("service_applications")
+      .insert({
+        order_id: order.id,
 
-          application_type:
-            application_type,
+        application_type: application_type,
 
-          application_name:
-            clean(application_name),
+        application_name: clean(application_name),
 
-          notification_number:
-            clean(notification_number),
+        notification_number: clean(notification_number),
 
-          notification_pdf_url:
-            clean(notification_pdf_url),
+        notification_pdf_url: null,
 
-          application_start_date:
-            application_start_date || null,
+        application_start_date: application_start_date || null,
 
-          application_end_date:
-            application_end_date || null,
+        application_end_date: application_end_date || null,
 
-          government_fee:
-            governmentFeeValue,
+        government_fee: governmentFeeValue,
 
-          service_fee:
-            serviceFeeValue,
+        service_fee: serviceFeeValue,
 
-          total_amount:
-            totalAmount,
+        total_amount: totalAmount,
 
-          application_status:
-            "documents_received",
+        application_status: "documents_received",
 
-          customer_details:
-            parsedCustomerDetails,
-        })
-        .select()
-        .single();
+        customer_details: {
+          name: clean(customer_name),
+          phone: clean(phone),
+          email: clean(customer_email),
+        },
+      })
+      .select()
+      .single();
 
-      if (applicationError) {
-        throw applicationError;
-      }
+    if (applicationError) {
+      throw applicationError;
+    }
 
-      /*
+    /*
       |--------------------------------------------------------------------------
       | SAVE DOCUMENT RECORDS
       |--------------------------------------------------------------------------
       */
 
-      const documentRows =
-        uploadedDocuments.map(
-          (document) => ({
-            order_id:
-              order.id,
+    const documentRows = uploadedDocuments.map((document) => ({
+      order_id: order.id,
 
-            application_id:
-              application.id,
+      application_id: application.id,
 
-            original_name:
-              document.original_name,
+      original_name: document.original_name,
 
-            storage_path:
-              document.storage_path,
+      storage_path: document.storage_path,
 
-            file_type:
-              document.file_type,
+      file_type: document.file_type,
 
-            file_size:
-              document.file_size,
+      file_size: document.file_size,
 
-            required_document_name:
-              document.required_document_name,
+      required_document_name: document.required_document_name,
 
-            document_category:
-              document.document_category,
+      document_category: document.document_category,
 
-            is_application_document:
-              true,
+      is_application_document: true,
 
-            delete_at:
-              null,
-          })
-        );
+      delete_at: deleteAt,
+    }));
 
-      const {
-        data: documents,
-        error: documentsError,
-      } = await supabase
-        .from("order_documents")
-        .insert(documentRows)
-        .select();
+    const { data: documents, error: documentsError } = await supabase
+      .from("order_documents")
+      .insert(documentRows)
+      .select();
 
-      if (documentsError) {
-        throw documentsError;
-      }
+    if (documentsError) {
+      throw documentsError;
+    }
 
-      /*
+    /*
       |--------------------------------------------------------------------------
       | RESPONSE
       |--------------------------------------------------------------------------
       */
 
-      return res.status(201).json({
-        status: "ok",
+    return res.status(201).json({
+      status: "ok",
 
-        message:
-          "Application created successfully.",
+      message: "Application created successfully.",
 
-        order,
+      checkout_token: issueCheckout(order.id),
+      order: {
+        id: order.id,
+        order_number: order.order_number,
+        amount: order.amount,
+        status: order.status,
+        payment_status: order.payment_status,
+      },
+      application: {
+        application_name: application.application_name,
+        application_status: application.application_status,
+      },
+      documents: (documents || []).map(
+        ({ original_name, file_type, file_size }) => ({
+          original_name,
+          file_type,
+          file_size,
+        }),
+      ),
 
-        application,
+      pricing: {
+        government_fee: governmentFeeValue,
 
-        documents:
-          documents || [],
+        service_fee: serviceFeeValue,
 
-        pricing: {
-          government_fee:
-            governmentFeeValue,
+        total_amount: totalAmount,
+      },
+    });
+  } catch (error) {
+    failure("Create application error:", error);
 
-          service_fee:
-            serviceFeeValue,
-
-          total_amount:
-            totalAmount,
-        },
-      });
-
-    } catch (error) {
-      console.error(
-        "Create application error:",
-        error
-      );
-
-      /*
+    /*
       |--------------------------------------------------------------------------
       | CLEANUP UPLOADED FILES
       |--------------------------------------------------------------------------
       */
 
-      if (uploadedPaths.length) {
-        try {
-          await supabase.storage
-            .from(BUCKET)
-            .remove(uploadedPaths);
-        } catch (cleanupError) {
-          console.error(
-            "Application storage cleanup error:",
-            cleanupError
-          );
-        }
-      }
+    await rollbackUnpublished(supabase, BUCKET, uploadedPaths, unpublishedId);
 
-      return res.status(500).json({
-        status: "error",
-        message:
-          error?.message ||
-          "Unable to create application.",
-      });
-    }
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to create application.",
+    });
   }
-);
-
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -580,78 +470,51 @@ router.post(
 |--------------------------------------------------------------------------
 */
 
-router.get(
-  "/track",
-  async (req, res) => {
-    try {
-      const {
-        order_number,
-        phone,
-      } = req.query;
+router.get("/track", async (req, res) => {
+  try {
+    const { order_number, phone } = req.query;
 
-      if (
-        !order_number ||
-        !phone
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Order number and phone are required.",
-        });
-      }
+    if (!trackArgs(order_number, phone)) {
+      return res.status(400).json({
+        status: "error",
+        message: "Order number and phone are required.",
+      });
+    }
 
-      const {
-        data: order,
-        error: orderError,
-      } = await supabase
-        .from("orders")
-        .select("*")
-        .eq(
-          "order_number",
-          String(order_number).trim()
-        )
-        .eq(
-          "phone",
-          String(phone).trim()
-        )
-        .maybeSingle();
+    const { data: order, error: orderError } = await supabase
+      .from("orders")
+      .select(
+        "id,order_number,service,status,payment_status,amount,created_at,updated_at",
+      )
+      .eq("order_number", String(order_number).trim())
+      .eq("phone", String(phone).trim())
+      .maybeSingle();
 
-      if (orderError) {
-        throw orderError;
-      }
+    if (orderError) {
+      throw orderError;
+    }
 
-      if (!order) {
-        return res.status(404).json({
-          status: "error",
-          message:
-            "Application not found.",
-        });
-      }
+    if (!order) {
+      return res.status(404).json({
+        status: "error",
+        message: "Application not found.",
+      });
+    }
 
-      const {
-        data: application,
-        error:
-          applicationError,
-      } = await supabase
-        .from("service_applications")
-        .select("*")
-        .eq(
-          "order_id",
-          order.id
-        )
-        .maybeSingle();
+    const { data: application, error: applicationError } = await supabase
+      .from("service_applications")
+      .select("application_type,application_name,application_status,created_at")
+      .eq("order_id", order.id)
+      .maybeSingle();
 
-      if (applicationError) {
-        throw applicationError;
-      }
+    if (applicationError) {
+      throw applicationError;
+    }
 
-      const {
-        data: documents,
-        error:
-          documentsError,
-      } = await supabase
-        .from("order_documents")
-        .select(`
+    const { data: documents, error: documentsError } = await supabase
+      .from("order_documents")
+      .select(
+        `
           id,
           original_name,
           file_type,
@@ -660,52 +523,43 @@ router.get(
           document_category,
           is_application_document,
           created_at
-        `)
-        .eq(
-          "order_id",
-          order.id
-        )
-        .eq(
-          "is_application_document",
-          true
-        )
-        .order(
-          "created_at",
-          {
-            ascending: true,
-          }
-        );
-
-      if (documentsError) {
-        throw documentsError;
-      }
-
-      return res.json({
-        status: "ok",
-
-        order,
-
-        application,
-
-        documents:
-          documents || [],
+        `,
+      )
+      .eq("order_id", order.id)
+      .eq("is_application_document", true)
+      .order("created_at", {
+        ascending: true,
       });
 
-    } catch (error) {
-      console.error(
-        "Track application error:",
-        error
-      );
-
-      return res.status(500).json({
-        status: "error",
-        message:
-          "Unable to track application.",
-      });
+    if (documentsError) {
+      throw documentsError;
     }
-  }
-);
 
+    return res.json({
+      status: "ok",
+
+      order: {
+        order_number: order.order_number,
+        service: order.service,
+        status: order.status,
+        payment_status: order.payment_status,
+        amount: order.amount,
+        created_at: order.created_at,
+        updated_at: order.updated_at,
+      },
+      application,
+
+      documents: documents || [],
+    });
+  } catch (error) {
+    failure("Track application error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to track application.",
+    });
+  }
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -713,17 +567,12 @@ router.get(
 |--------------------------------------------------------------------------
 */
 
-router.get(
-  "/admin/all",
-  adminAuth,
-  async (req, res) => {
-    try {
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("service_applications")
-        .select(`
+router.get("/admin/all", adminAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("service_applications")
+      .select(
+        `
           *,
           orders (
             id,
@@ -737,38 +586,29 @@ router.get(
             created_at,
             updated_at
           )
-        `)
-        .order(
-          "created_at",
-          {
-            ascending: false,
-          }
-        );
-
-      if (error) {
-        throw error;
-      }
-
-      return res.json({
-        status: "ok",
-        applications: data || [],
+        `,
+      )
+      .order("created_at", {
+        ascending: false,
       });
 
-    } catch (error) {
-      console.error(
-        "Admin applications error:",
-        error
-      );
-
-      return res.status(500).json({
-        status: "error",
-        message:
-          "Unable to load applications.",
-      });
+    if (error) {
+      throw error;
     }
-  }
-);
 
+    return res.json({
+      status: "ok",
+      applications: data || [],
+    });
+  } catch (error) {
+    failure("Admin applications error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to load applications.",
+    });
+  }
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -776,103 +616,64 @@ router.get(
 |--------------------------------------------------------------------------
 */
 
-router.patch(
-  "/admin/:applicationId/status",
-  adminAuth,
-  async (req, res) => {
-    try {
-      const {
-        applicationId,
-      } = req.params;
+router.patch("/admin/:applicationId/status", adminAuth, async (req, res) => {
+  try {
+    const { applicationId } = req.params;
 
-      const {
-        status,
-        admin_notes,
-      } = req.body || {};
+    const { status, admin_notes } = req.body || {};
 
-      if (
-        !APPLICATION_STATUSES.includes(
-          status
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid application status.",
-        });
-      }
-
-      const updateData = {
-        application_status:
-          status,
-
-        updated_at:
-          new Date().toISOString(),
-      };
-
-      if (
-        admin_notes !== undefined
-      ) {
-        updateData.admin_notes =
-          clean(admin_notes);
-      }
-
-      if (
-        status === "submitted"
-      ) {
-        updateData.submitted_at =
-          new Date().toISOString();
-      }
-
-      if (
-        status === "completed"
-      ) {
-        updateData.completed_at =
-          new Date().toISOString();
-      }
-
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("service_applications")
-        .update(updateData)
-        .eq(
-          "id",
-          applicationId
-        )
-        .select()
-        .single();
-
-      if (error) {
-        throw error;
-      }
-
-      return res.json({
-        status: "ok",
-
-        message:
-          "Application status updated.",
-
-        application:
-          data,
-      });
-
-    } catch (error) {
-      console.error(
-        "Application status error:",
-        error
-      );
-
-      return res.status(500).json({
+    if (!APPLICATION_STATUSES.includes(status)) {
+      return res.status(400).json({
         status: "error",
-        message:
-          "Unable to update application status.",
+        message: "Invalid application status.",
       });
     }
-  }
-);
 
+    const updateData = {
+      application_status: status,
+
+      updated_at: new Date().toISOString(),
+    };
+
+    if (admin_notes !== undefined) {
+      updateData.admin_notes = clean(admin_notes);
+    }
+
+    if (status === "submitted") {
+      updateData.submitted_at = new Date().toISOString();
+    }
+
+    if (status === "completed") {
+      updateData.completed_at = new Date().toISOString();
+    }
+
+    const { data, error } = await supabase
+      .from("service_applications")
+      .update(updateData)
+      .eq("id", applicationId)
+      .select()
+      .single();
+
+    if (error) {
+      throw error;
+    }
+
+    return res.json({
+      status: "ok",
+
+      message: "Application status updated.",
+
+      application: data,
+    });
+  } catch (error) {
+    failure("Application status error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to update application status.",
+    });
+  }
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -880,21 +681,14 @@ router.patch(
 |--------------------------------------------------------------------------
 */
 
-router.get(
-  "/admin/:applicationId/documents",
-  adminAuth,
-  async (req, res) => {
-    try {
-      const {
-        applicationId,
-      } = req.params;
+router.get("/admin/:applicationId/documents", adminAuth, async (req, res) => {
+  try {
+    const { applicationId } = req.params;
 
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("order_documents")
-        .select(`
+    const { data, error } = await supabase
+      .from("order_documents")
+      .select(
+        `
           id,
           order_id,
           application_id,
@@ -906,47 +700,31 @@ router.get(
           document_category,
           is_application_document,
           created_at
-        `)
-        .eq(
-          "application_id",
-          applicationId
-        )
-        .eq(
-          "is_application_document",
-          true
-        )
-        .order(
-          "created_at",
-          {
-            ascending: true,
-          }
-        );
-
-      if (error) {
-        throw error;
-      }
-
-      return res.json({
-        status: "ok",
-        documents:
-          data || [],
+        `,
+      )
+      .eq("application_id", applicationId)
+      .eq("is_application_document", true)
+      .order("created_at", {
+        ascending: true,
       });
 
-    } catch (error) {
-      console.error(
-        "Application documents error:",
-        error
-      );
-
-      return res.status(500).json({
-        status: "error",
-        message:
-          "Unable to load application documents.",
-      });
+    if (error) {
+      throw error;
     }
-  }
-);
 
+    return res.json({
+      status: "ok",
+      documents: data || [],
+    });
+  } catch (error) {
+    failure("Application documents error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to load application documents.",
+    });
+  }
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -954,101 +732,76 @@ router.get(
 |--------------------------------------------------------------------------
 */
 
-router.get(
-  "/admin/document/:documentId",
-  adminAuth,
-  async (req, res) => {
-    try {
-      const {
-        documentId,
-      } = req.params;
+router.get("/admin/document/:documentId", adminAuth, async (req, res) => {
+  try {
+    const { documentId } = req.params;
 
-      const {
-        data: document,
-        error,
-      } = await supabase
-        .from("order_documents")
-        .select(`
+    const { data: document, error } = await supabase
+      .from("order_documents")
+      .select(
+        `
           id,
           application_id,
           original_name,
+          delete_at,
+          created_at,
           storage_path,
           file_type
-        `)
-        .eq(
-          "id",
-          documentId
-        )
-        .eq(
-          "is_application_document",
-          true
-        )
-        .maybeSingle();
+        `,
+      )
+      .eq("id", documentId)
+      .eq("is_application_document", true)
+      .maybeSingle();
 
-      if (error) {
-        throw error;
-      }
+    if (error) {
+      throw error;
+    }
 
-      if (!document) {
-        return res.status(404).json({
-          status: "error",
-          message:
-            "Application document not found.",
-        });
-      }
-
-      const {
-        data: signedUrl,
-        error:
-          signedUrlError,
-      } = await supabase.storage
-        .from(BUCKET)
-        .createSignedUrl(
-          document.storage_path,
-          60 * 10
-        );
-
-      if (signedUrlError) {
-        throw signedUrlError;
-      }
-
-      return res.json({
-        status: "ok",
-
-        document: {
-          id: document.id,
-
-          application_id:
-            document.application_id,
-
-          original_name:
-            document.original_name,
-
-          file_type:
-            document.file_type,
-
-          url:
-            signedUrl.signedUrl,
-
-          expires_in:
-            600,
-        },
-      });
-
-    } catch (error) {
-      console.error(
-        "Application document error:",
-        error
-      );
-
-      return res.status(500).json({
+    if (!document) {
+      return res.status(404).json({
         status: "error",
-        message:
-          "Unable to open application document.",
+        message: "Application document not found.",
       });
     }
-  }
-);
 
+    const ttl = signedLifetime(document);
+    if (!ttl)
+      return res
+        .status(410)
+        .json({ status: "error", message: "This document has expired." });
+    const { data: signedUrl, error: signedUrlError } = await supabase.storage
+      .from(BUCKET)
+      .createSignedUrl(document.storage_path, ttl, { download: true });
+
+    if (signedUrlError) {
+      throw signedUrlError;
+    }
+
+    return res.json({
+      status: "ok",
+
+      document: {
+        id: document.id,
+
+        application_id: document.application_id,
+
+        original_name: document.original_name,
+
+        file_type: document.file_type,
+
+        url: signedUrl.signedUrl,
+
+        expires_in: ttl,
+      },
+    });
+  } catch (error) {
+    failure("Application document error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to open application document.",
+    });
+  }
+});
 
 export default router;

@@ -11,12 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://127.0.0.1:5000/api";
-
-const ADMIN_SESSION_KEY =
-  "aa_admin";
+import { apiBase as API_URL } from "../lib/desk.js";
 
 const ADMIN_TOKEN_KEY =
   "aa_admin_token";
@@ -24,10 +19,7 @@ const ADMIN_TOKEN_KEY =
 export default function AdminLogin() {
   const navigate = useNavigate();
 
-  const [email, setEmail] =
-    useState(
-      "admin@aa-online-services.com"
-    );
+  const [email, setEmail] = useState("");
 
   const [password, setPassword] =
     useState("");
@@ -45,6 +37,10 @@ export default function AdminLogin() {
     event.preventDefault();
 
     setError("");
+    if (!API_URL) {
+      setError("This preview is not connected to a test API. No data was sent.");
+      return;
+    }
 
     const cleanEmail =
       email.trim().toLowerCase();
@@ -75,6 +71,7 @@ export default function AdminLogin() {
           `${API_URL}/admin/login`,
           {
             method: "POST",
+            cache: "no-store",
 
             headers: {
               "Content-Type":
@@ -121,25 +118,7 @@ export default function AdminLogin() {
         );
       }
 
-      /*
-       * Clear any stale admin session before
-       * creating the new authenticated session.
-       */
-      sessionStorage.removeItem(
-        ADMIN_SESSION_KEY
-      );
-
-      sessionStorage.removeItem(
-        ADMIN_TOKEN_KEY
-      );
-
-      sessionStorage.setItem(
-        ADMIN_SESSION_KEY,
-        JSON.stringify(
-          data.admin
-        )
-      );
-
+      sessionStorage.removeItem("aa_admin"); // Remove metadata saved by old versions.
       sessionStorage.setItem(
         ADMIN_TOKEN_KEY,
         data.token
@@ -149,11 +128,6 @@ export default function AdminLogin() {
         replace: true,
       });
     } catch (err) {
-      console.error(
-        "Admin login error:",
-        err
-      );
-
       setError(
         err.message ||
           "Unable to login. Please try again."
@@ -168,17 +142,13 @@ export default function AdminLogin() {
 
       {/* BACKGROUND */}
 
-      <div className="pointer-events-none absolute -left-32 -top-32 h-96 w-96 rounded-full bg-blue-500/10 blur-[120px]" />
-
-      <div className="pointer-events-none absolute -bottom-32 -right-32 h-96 w-96 rounded-full bg-purple-500/10 blur-[120px]" />
-
       <div className="relative w-full max-w-md">
 
         {/* BACK TO HOME */}
 
         <Link
           to="/"
-          className="mb-7 inline-flex items-center gap-2 text-sm text-white/40 transition hover:text-white"
+          className="mb-7 inline-flex items-center gap-2 text-sm text-slate-300 transition hover:text-white"
         >
           <ArrowLeft size={16} />
           Back to Home
@@ -200,22 +170,22 @@ export default function AdminLogin() {
 
           </div>
 
-          <div className="mt-5 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-white/35">
+          <div className="mt-5 flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-slate-300">
 
             <ShieldCheck
               size={14}
             />
 
-            Secure Admin Portal
+            Staff access
 
           </div>
 
           <h1 className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">
-            A&A Admin
+            Staff sign-in
           </h1>
 
-          <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-white/40">
-            Sign in to securely manage
+          <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-slate-300">
+            Sign in to manage
             orders, payments and
             enquiries.
           </p>
@@ -260,7 +230,7 @@ export default function AdminLogin() {
 
               <label
                 htmlFor="admin-email"
-                className="mb-2 block text-sm font-medium text-white/50"
+                className="mb-2 block text-sm font-medium text-slate-300"
               >
                 Admin email
               </label>
@@ -280,7 +250,7 @@ export default function AdminLogin() {
                 spellCheck="false"
                 maxLength={150}
                 disabled={loading}
-                className="w-full rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3.5 text-white outline-none transition placeholder:text-white/25 focus:border-white/30 focus:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3.5 text-white outline-none transition placeholder:text-slate-300 focus:border-white/30 focus:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-60"
               />
 
             </div>
@@ -291,7 +261,7 @@ export default function AdminLogin() {
 
               <label
                 htmlFor="admin-password"
-                className="mb-2 block text-sm font-medium text-white/50"
+                className="mb-2 block text-sm font-medium text-slate-300"
               >
                 Password
               </label>
@@ -300,7 +270,7 @@ export default function AdminLogin() {
 
                 <LockKeyhole
                   size={17}
-                  className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/25"
+                  className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-300"
                 />
 
                 <input
@@ -320,7 +290,7 @@ export default function AdminLogin() {
                   autoComplete="current-password"
                   maxLength={200}
                   disabled={loading}
-                  className="w-full rounded-2xl border border-white/10 bg-white/[0.06] py-3.5 pl-11 pr-12 text-white outline-none transition placeholder:text-white/25 focus:border-white/30 focus:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="w-full rounded-2xl border border-white/10 bg-white/[0.06] py-3.5 pl-11 pr-12 text-white outline-none transition placeholder:text-slate-300 focus:border-white/30 focus:bg-white/[0.09] disabled:cursor-not-allowed disabled:opacity-60"
                 />
 
                 <button
@@ -332,7 +302,7 @@ export default function AdminLogin() {
                     )
                   }
                   disabled={loading}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-2 text-white/30 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-2 text-slate-300 transition hover:bg-white/10 hover:text-white disabled:cursor-not-allowed"
                   aria-label={
                     showPassword
                       ? "Hide password"
@@ -395,7 +365,7 @@ export default function AdminLogin() {
               className="mt-0.5 shrink-0 text-emerald-400/70"
             />
 
-            <p className="text-xs leading-5 text-white/30">
+            <p className="text-xs leading-5 text-slate-300">
               This area is restricted to
               authorized A&A administrators.
               Your login session is stored
@@ -411,7 +381,7 @@ export default function AdminLogin() {
 
         <div className="mt-6 text-center">
 
-          <p className="text-xs text-white/20">
+          <p className="text-xs text-slate-300">
             © {new Date().getFullYear()} A&A
             Online Services
           </p>

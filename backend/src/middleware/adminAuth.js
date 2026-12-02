@@ -1,62 +1,42 @@
-import jwt from "jsonwebtoken";
+import { bearer, readAdmin } from "../security/tokens.js";
+import { supabase } from "../services/supabase.js";
 
-const JWT_SECRET = process.env.JWT_SECRET;
-
-if (!JWT_SECRET) {
-  throw new Error("JWT_SECRET is missing from backend/.env");
-}
-
-export default function adminAuth(req, res, next) {
+export default async function adminAuth(req, res, next) {
+  res.set("Cache-Control", "no-store");
+  const token = bearer(req);
+  if (!token)
+    return res
+      .status(401)
+      .json({ status: "error", message: "Authentication required." });
+  let claims;
   try {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({
-        status: "error",
-        message: "Authentication required.",
-      });
-    }
-
-    const token = authHeader.substring(7).trim();
-
-    if (!token) {
-      return res.status(401).json({
-        status: "error",
-        message: "Authentication token is missing.",
-      });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-
-    // Your existing login creates role: "admin"
-    if (decoded.role !== "admin") {
-      return res.status(403).json({
-        status: "error",
-        message: "Admin access required.",
-      });
-    }
-
-    // Make the authenticated admin available to protected routes
-    req.admin = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role,
-    };
-
-    next();
-  } catch (error) {
-    console.error("Admin authentication error:", error.message);
-
-    if (error.name === "TokenExpiredError") {
-      return res.status(401).json({
-        status: "error",
-        message: "Admin session expired. Please log in again.",
-      });
-    }
-
-    return res.status(401).json({
-      status: "error",
-      message: "Invalid admin session.",
-    });
+    claims = readAdmin(token);
+  } catch {
+    return res
+      .status(401)
+      .json({ status: "error", message: "Invalid or expired admin session." });
   }
+  if (claims.role !== "admin")
+    return res
+      .status(403)
+      .json({ status: "error", message: "Admin access required." });
+  try {
+    const { data, error } = await supabase
+      .from("admin_users")
+      .select("id, email")
+      .eq("id", claims.sub)
+      .eq("active", true)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data)
+      return res
+        .status(403)
+        .json({ status: "error", message: "Admin access is unavailable." });
+    req.admin = { id: data.id, email: data.email, role: "admin" };
+  } catch {
+    return res
+      .status(503)
+      .json({ status: "error", message: "Unable to verify admin access." });
+  }
+  next();
 }

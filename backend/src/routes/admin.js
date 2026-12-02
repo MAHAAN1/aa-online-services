@@ -1,148 +1,60 @@
 import express from "express";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { supabase } from "../services/supabase.js";
+import adminAuth from "../middleware/adminAuth.js";
+import { issueAdmin } from "../security/tokens.js";
 
 const router = express.Router();
-
-const JWT_SECRET = process.env.JWT_SECRET;
-
-if (!JWT_SECRET) {
-  throw new Error("JWT_SECRET is missing from backend/.env");
-}
-
-// ==========================================
-// ADMIN LOGIN
-// ==========================================
-
+// Non-account hash used when no active account matches; no privileged fallback.
+const dummyHash =
+  "$2b$12$0M2PltI0lyYn7u9yaYWMPeT5FIjUpM6UTsGd0KKFggPT3bgDB1oli";
 router.post("/login", async (req, res) => {
-  try {
-    const { email, password } = req.body || {};
-
-    if (!email?.trim() || !password) {
-      return res.status(400).json({
+  res.set("Cache-Control", "no-store");
+  const { email, password } = req.body ?? {};
+  if (
+    typeof email !== "string" ||
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+    typeof password !== "string" ||
+    password.length === 0 ||
+    Buffer.byteLength(password) > 72
+  ) {
+    return res
+      .status(400)
+      .json({
         status: "error",
-        message: "Email and password are required.",
+        message: "Enter a valid email address and password.",
       });
-    }
-
+  }
+  try {
     const { data: admin, error } = await supabase
       .from("admin_users")
-      .select(`
-        id,
-        name,
-        email,
-        password_hash,
-        active
-      `)
+      .select("id, name, email, password_hash")
       .eq("email", email.trim().toLowerCase())
       .eq("active", true)
       .maybeSingle();
-
-    if (error) {
-      console.error("Admin login database error:", error);
-
-      return res.status(500).json({
-        status: "error",
-        message: "Unable to process login.",
-      });
-    }
-
-    if (!admin) {
-      return res.status(401).json({
-        status: "error",
-        message: "Invalid email or password.",
-      });
-    }
-
-    const passwordValid = await bcrypt.compare(
+    if (error) throw error;
+    const matches = await bcrypt.compare(
       password,
-      admin.password_hash
+      admin?.password_hash ?? dummyHash,
     );
-
-    if (!passwordValid) {
-      return res.status(401).json({
-        status: "error",
-        message: "Invalid email or password.",
-      });
-    }
-
-    const token = jwt.sign(
-      {
-        id: admin.id,
-        email: admin.email,
-        role: "admin",
-      },
-      JWT_SECRET,
-      {
-        expiresIn: "8h",
-      }
-    );
-
+    if (!matches || !admin)
+      return res
+        .status(401)
+        .json({ status: "error", message: "Invalid email or password." });
     return res.json({
       status: "ok",
       message: "Login successful.",
-      token,
-      admin: {
-        id: admin.id,
-        name: admin.name,
-        email: admin.email,
-      },
+      token: issueAdmin(admin.id),
+      admin: { id: admin.id, name: admin.name, email: admin.email },
     });
-  } catch (error) {
-    console.error("Admin login error:", error);
-
-    return res.status(500).json({
-      status: "error",
-      message: "Server error during login.",
-    });
+  } catch {
+    return res
+      .status(503)
+      .json({ status: "error", message: "Unable to process login." });
   }
 });
-
-
-// ==========================================
-// VERIFY ADMIN TOKEN
-// ==========================================
-
-router.get("/verify", (req, res) => {
-  try {
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader?.startsWith("Bearer ")) {
-      return res.status(401).json({
-        status: "error",
-        message: "Authentication required.",
-      });
-    }
-
-    const token = authHeader.split(" ")[1];
-
-    const decoded = jwt.verify(
-      token,
-      JWT_SECRET
-    );
-
-    if (decoded.role !== "admin") {
-      return res.status(403).json({
-        status: "error",
-        message: "Admin access required.",
-      });
-    }
-
-    return res.json({
-      status: "ok",
-      admin: {
-        id: decoded.id,
-        email: decoded.email,
-        role: decoded.role,
-      },
-    });
-  } catch (error) {
-    return res.status(401).json({
-      status: "error",
-      message: "Invalid or expired token.",
-    });
-  }
-});
-
+router.get("/verify", adminAuth, (req, res) =>
+  res.json({ status: "ok", admin: req.admin }),
+);
 export default router;
