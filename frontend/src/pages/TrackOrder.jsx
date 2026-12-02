@@ -1,40 +1,76 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import { PageTitle } from "../components/OrderForm";
+import {
+  BusyLabel,
+  CounterField,
+  FormFeedback,
+  PhoneField,
+  ReferenceCopy,
+} from "../components/CounterFeedback";
 import { money, request } from "../lib/desk";
+
 const label = (v) =>
   v
     ? String(v)
         .replaceAll("_", " ")
         .replace(/^./, (s) => s.toUpperCase())
     : "Not available";
-function OrderDetails({ order }) {
-  const steps = [
-      "received",
-      "reviewing",
-      "awaiting_payment",
-      "processing",
-      "ready",
-      "completed",
-    ],
-    idx = steps.indexOf(order.status);
+
+const steps = [
+  "received",
+  "reviewing",
+  "awaiting_payment",
+  "processing",
+  "ready",
+  "completed",
+];
+const captions = {
+  received: "The counter has received your request.",
+  reviewing: "The counter is checking your request.",
+  awaiting_payment:
+    "Check whether a payment has been confirmed before trying to pay.",
+  processing: "The counter is preparing your order.",
+  ready: "Your order is ready for collection.",
+  completed: "The counter has marked this order complete.",
+  cancelled: "The counter has marked this order cancelled.",
+  needs_customer_action:
+    "The counter needs more information. Contact us with your order number.",
+};
+
+function OrderDetails({ order, heading, referenceId }) {
+  const idx = steps.indexOf(order.status);
+  const caption = captions[order.status];
   return (
     <>
       <p className="eyebrow">Order status</p>
-      <h2>{label(order.status)}</h2>
+      <h2 ref={heading} tabIndex={-1}>
+        {label(order.status)}
+      </h2>
+      {typeof caption === "string" && (
+        <p
+          className={
+            order.status === "needs_customer_action"
+              ? "callout"
+              : "choice-readout"
+          }
+        >
+          {caption}
+        </p>
+      )}
       <dl className="receipt-info">
         {[
-          ["Order number", order.order_number],
+          ["Order number", order.order_number, referenceId],
           ["Service", order.service],
           ["Amount", order.amount == null ? null : money(order.amount)],
           ["Payment", label(order.payment_status)],
         ]
-          .filter(([, v]) => v != null)
-          .map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd>{v}</dd>
+          .filter(([, value]) => value != null)
+          .map(([key, value, id]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd id={id}>{value}</dd>
             </div>
           ))}
       </dl>
@@ -51,110 +87,191 @@ function OrderDetails({ order }) {
           ))}
         </ol>
       )}
-      {order.status === "needs_customer_action" && (
-        <p className="callout">
-          The counter needs information. Contact us with your order number.
-        </p>
-      )}
     </>
   );
 }
+
 export default function TrackOrder() {
-  const [params] = useSearchParams(),
-    [result, setResult] = useState(null),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    lock = useRef(false);
-  async function submit(e) {
-    e.preventDefault();
-    if (lock.current) return;
-    const fd = new FormData(e.currentTarget),
-      ref = String(fd.get("reference")).trim().toUpperCase(),
-      phone = String(fd.get("phone")).trim();
+  const [params] = useSearchParams();
+  const [result, setResult] = useState(null);
+  const [phase, setPhase] = useState("");
+  const [error, setError] = useState("");
+  const [checkedAt, setCheckedAt] = useState(null);
+  const lock = useRef(false);
+  const previous = useRef(null);
+  const heading = useRef(null);
+  const referenceId = useId();
+
+  // Move focus to the first result on a new lookup, not to routine refreshes.
+  const [lookupNumber, setLookupNumber] = useState(0);
+  useEffect(() => {
+    if (lookupNumber) heading.current?.focus();
+  }, [lookupNumber]);
+
+  async function lookup(values, refresh = false) {
+    if (lock.current || !values) return;
+    const { ref, phone } = values;
     const enquiry = ref.startsWith("ENQ-");
-    if (!ref) {
-      setError("Enter the reference from your receipt.");
+    if (!/^[A-Z0-9-]{1,80}$/.test(ref) || !/^\d{10}$/.test(phone)) {
+      setError("Enter the reference and a valid 10-digit phone number.");
       return;
     }
-    setError("");
-    setResult(null);
+
     lock.current = true;
-    setBusy(true);
+    setPhase(refresh ? "refresh" : "lookup");
+    setError("");
+    if (!refresh) {
+      setResult(null);
+      setCheckedAt(null);
+      previous.current = null;
+    }
     try {
       const key = enquiry ? "enquiry_number" : "order_number";
+      const query = new URLSearchParams({ [key]: ref, phone });
       const data = await request(
-        (enquiry ? "/enquiries" : "/orders") +
-          "/track?" +
-          new URLSearchParams({ [key]: ref, phone }),
+        (enquiry ? "/enquiries" : "/orders") + "/track?" + query,
       );
-      if (enquiry ? !data.enquiry : !data.order)
-        throw new Error("No matching request was returned.");
+      if (
+        (enquiry ? data.enquiry?.enquiry_number : data.order?.order_number) !==
+        ref
+      )
+        throw Error("No matching request was returned.");
+      previous.current = values;
       setResult(data);
+      setCheckedAt(new Date());
+      if (!refresh) setLookupNumber((n) => n + 1);
     } catch (err) {
-      setError(err.message);
+      setError(
+        refresh
+          ? "The latest status could not be loaded. Showing the previous result."
+          : err.message,
+      );
     } finally {
-      setBusy(false);
+      setPhase("");
       lock.current = false;
     }
   }
+
+  function submit(e) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    lookup({
+      ref: String(fd.get("reference") || "")
+        .trim()
+        .toUpperCase(),
+      phone: String(fd.get("phone") || "").trim(),
+    });
+  }
+  function changed() {
+    if (error) setError("");
+    if (result) {
+      previous.current = null;
+      setResult(null);
+      setCheckedAt(null);
+    }
+  }
+
+  const reference =
+    result?.order?.order_number || result?.enquiry?.enquiry_number;
+  const enquiry = result?.enquiry;
+
   return (
     <main className="desk-page narrow">
       <PageTitle section="Order desk" title="Track an order">
-        Enter your order or enquiry number and the phone number on your request.
+        Use the reference on your receipt and the phone number you submitted.
       </PageTitle>
-      <form className="surface form-surface" onSubmit={submit}>
-        <div className="field-grid track-fields">
-          <label>
-            Order number
-            <input
+      <form
+        className="surface form-surface"
+        aria-busy={phase === "lookup"}
+        onSubmit={submit}
+        onInput={changed}
+      >
+        <fieldset disabled={!!phase}>
+          <div className="field-grid track-fields">
+            <CounterField
+              label="Order number"
               name="reference"
               autoCapitalize="characters"
               spellCheck={false}
               maxLength={80}
               required
+              hint="Order numbers start with AA-. Enquiries start with ENQ-."
               defaultValue={(params.get("order") || "").slice(0, 80)}
               placeholder="AA-… or ENQ-…"
+              validate={(value) =>
+                /^[A-Z0-9-]{1,80}$/i.test(value)
+                  ? ""
+                  : "Enter the reference from your receipt."
+              }
             />
-          </label>
-          <label>
-            Phone number
-            <input
-              name="phone"
-              type="tel"
-              inputMode="numeric"
-              maxLength={10}
-              pattern="[0-9]{10}"
-              autoComplete="tel-national"
-              title="Enter a 10-digit phone number."
-              required
-              placeholder="10-digit mobile number"
-            />
-          </label>
-        </div>
-        {error && (
-          <p role="alert" className="error-note">
-            {error}
-          </p>
-        )}
-        <button className="btn-primary" disabled={busy}>
-          {busy ? "Checking…" : "Track order"} <ArrowRight size={16} />
+            <PhoneField onValueChange={changed} />
+          </div>
+        </fieldset>
+        {!result && <FormFeedback>{error}</FormFeedback>}
+        <button type="submit" className="btn-primary" disabled={!!phase}>
+          {phase === "lookup" ? (
+            <BusyLabel>Checking…</BusyLabel>
+          ) : (
+            <>
+              Track order <ArrowRight size={16} aria-hidden="true" />
+            </>
+          )}
         </button>
       </form>
       {result && (
-        <section className="surface outcome" role="status">
-          {result.order ? (
-            <OrderDetails order={result.order} />
-          ) : (
-            <>
-              <p className="eyebrow">Enquiry status</p>
-              <h2>{label(result.enquiry.status)}</h2>
-              <p>Reference: {result.enquiry.enquiry_number}</p>
-              <p>{result.enquiry.admin_reply || "No reply yet."}</p>
-            </>
-          )}
-          <Link className="plain-link" to="/enquiry">
-            Contact the counter
-          </Link>
+        <section className="surface outcome" aria-busy={phase === "refresh"}>
+          <div role="status" aria-live="polite">
+            {result.order ? (
+              <OrderDetails
+                order={result.order}
+                heading={heading}
+                referenceId={referenceId}
+              />
+            ) : (
+              <>
+                <p className="eyebrow">Enquiry status</p>
+                <h2 ref={heading} tabIndex={-1}>
+                  {label(enquiry.status)}
+                </h2>
+                <dl className="receipt-info">
+                  <div>
+                    <dt>Reference</dt>
+                    <dd id={referenceId}>{reference}</dd>
+                  </div>
+                </dl>
+                <p>{enquiry.admin_reply || "No reply yet."}</p>
+              </>
+            )}
+            <p className="counter-status-copy">
+              {checkedAt &&
+                "Checked at " +
+                  checkedAt.toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+            </p>
+          </div>
+          <FormFeedback>{error}</FormFeedback>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!!phase}
+              onClick={() => lookup(previous.current, true)}
+            >
+              {phase === "refresh" ? (
+                <BusyLabel>Refreshing status…</BusyLabel>
+              ) : (
+                <>
+                  <RefreshCw size={15} aria-hidden="true" /> Refresh status
+                </>
+              )}
+            </button>
+            <ReferenceCopy reference={reference} targetId={referenceId} />
+            <Link className="plain-link" to="/enquiry">
+              Contact the counter
+            </Link>
+          </div>
         </section>
       )}
     </main>

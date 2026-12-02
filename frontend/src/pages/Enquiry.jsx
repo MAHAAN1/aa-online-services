@@ -1,8 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import { CustomerFields, PageTitle } from "../components/OrderForm";
+import {
+  BusyLabel,
+  CounterField,
+  FormFeedback,
+  ReferenceCopy,
+} from "../components/CounterFeedback";
 import { request } from "../lib/desk";
+
 const categories = [
   "Applications",
   "Scholarships",
@@ -12,20 +19,80 @@ const categories = [
   "General Enquiry",
   "Other",
 ];
+const prompts = {
+  Applications: "Tell us the notice or form name and what help you need.",
+  Scholarships:
+    "Include the scholarship name and published deadline, if you know it.",
+  Bookings: "Tell us what you want to arrange and your preferred date.",
+  "Printing & Xerox":
+    "Tell us the document type, quantity and when you need it.",
+  Documents:
+    "Tell us the document type and what you need help with. Don’t include identity numbers.",
+};
+
+function EnquiryReceipt({ reference }) {
+  const heading = useRef(null);
+  const id = useId();
+
+  useEffect(() => heading.current?.focus(), []);
+  return (
+    <section className="surface outcome outcome-paid">
+      <div role="status">
+        <p className="eyebrow">
+          <Check size={15} aria-hidden="true" /> Enquiry reference
+        </p>
+        <h2 tabIndex={-1} ref={heading}>
+          Enquiry received
+        </h2>
+        <p>Keep this number to check the counter’s reply.</p>
+        <dl className="receipt-info">
+          <div>
+            <dt>Reference</dt>
+            <dd id={id} className="receipt-id">
+              {reference}
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <div className="actions">
+        <Link
+          className="btn-primary"
+          to={"/track?" + new URLSearchParams({ order: reference })}
+        >
+          Track your enquiry <ArrowRight size={16} aria-hidden="true" />
+        </Link>
+        <ReferenceCopy reference={reference} targetId={id} />
+      </div>
+    </section>
+  );
+}
+
 export default function Enquiry() {
   const [params] = useSearchParams();
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [result, setResult] = useState(null),
-    lock = useRef(false);
+  const initial = categories.includes(params.get("category"))
+    ? params.get("category")
+    : "";
+  const [category, setCategory] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState(null);
+  const lock = useRef(false);
+
   async function submit(e) {
     e.preventDefault();
     if (lock.current) return;
     const values = Object.fromEntries(
       [...new FormData(e.currentTarget)].map(([k, v]) => [k, String(v).trim()]),
     );
-    if (!values.customer_name || !values.subject || !values.message) {
-      setError("Enter your name, subject and message.");
+    if (
+      !values.customer_name ||
+      !values.subject ||
+      !values.message ||
+      !categories.includes(values.category)
+    ) {
+      setError(
+        "Enter your name, then select a category and add a subject and message.",
+      );
       return;
     }
     const { customer_email: email, ...rest } = values;
@@ -39,7 +106,7 @@ export default function Enquiry() {
         body: JSON.stringify({ ...rest, email }),
       });
       if (!data.enquiry?.enquiry_number)
-        throw new Error(
+        throw Error(
           "No enquiry reference was returned. Contact the counter before resubmitting.",
         );
       setResult(data.enquiry);
@@ -50,32 +117,24 @@ export default function Enquiry() {
       setBusy(false);
     }
   }
+
   return (
     <main className="desk-page narrow">
       <PageTitle section="Help desk" title="Send an enquiry">
-        Ask about documents, service fees or an existing request. Don't include
+        Ask about documents, service fees or an existing request. Don’t include
         payment details or identity numbers.
       </PageTitle>
       {result ? (
-        <section className="surface outcome" role="status">
-          <p className="eyebrow">Enquiry reference</p>
-          <h2>Enquiry received</h2>
-          <p>Keep this number to check the counter’s reply.</p>
-          <b className="receipt-id">{result.enquiry_number}</b>
-          <div className="actions">
-            <Link
-              className="btn-primary"
-              to={
-                "/track?" +
-                new URLSearchParams({ order: result.enquiry_number })
-              }
-            >
-              Track your enquiry <ArrowRight size={16} />
-            </Link>
-          </div>
-        </section>
+        <EnquiryReceipt reference={result.enquiry_number} />
       ) : (
-        <form className="surface form-surface" onSubmit={submit}>
+        <form
+          className="surface form-surface"
+          aria-busy={busy}
+          onSubmit={submit}
+          onInput={() => {
+            if (error) setError("");
+          }}
+        >
           <fieldset disabled={busy}>
             <legend>
               <span>01</span>Your details
@@ -91,11 +150,8 @@ export default function Enquiry() {
               <select
                 name="category"
                 required
-                defaultValue={
-                  categories.includes(params.get("category"))
-                    ? params.get("category")
-                    : ""
-                }
+                value={category}
+                onChange={(event) => setCategory(event.target.value)}
               >
                 <option value="" disabled>
                   Select a category
@@ -105,33 +161,39 @@ export default function Enquiry() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              Subject
-              <input
-                name="subject"
-                required
-                maxLength={150}
-                defaultValue={(params.get("subject") || "").slice(0, 150)}
-              />
-            </label>
-            <label className="field">
-              Message
-              <textarea
-                name="message"
-                required
-                rows={5}
-                maxLength={3000}
-                placeholder="What do you need help with?"
-              />
-            </label>
+            <CounterField
+              className="field"
+              label="Subject"
+              name="subject"
+              required
+              maxLength={150}
+              defaultValue={(params.get("subject") || "").slice(0, 150)}
+            />
+            <CounterField
+              as="textarea"
+              className="field"
+              label="Message"
+              name="message"
+              hint={
+                prompts[category] ||
+                "Include only what the counter needs to answer your question."
+              }
+              required
+              rows={5}
+              maxLength={3000}
+              characterCount
+              placeholder="What do you need help with?"
+            />
           </fieldset>
-          {error && (
-            <p className="error-note" role="alert">
-              {error}
-            </p>
-          )}
-          <button className="btn-primary" disabled={busy}>
-            {busy ? "Sending…" : "Send enquiry"} <ArrowRight size={16} />
+          <FormFeedback>{error}</FormFeedback>
+          <button className="btn-primary" type="submit" disabled={busy}>
+            {busy ? (
+              <BusyLabel>Sending…</BusyLabel>
+            ) : (
+              <>
+                Send enquiry <ArrowRight size={16} aria-hidden="true" />
+              </>
+            )}
           </button>
         </form>
       )}

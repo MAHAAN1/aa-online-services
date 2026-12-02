@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
-import { ArrowRight, ExternalLink } from "lucide-react";
+import { ArrowRight, ExternalLink, Search, X } from "lucide-react";
 import { matchesFeature, request, safeUrl } from "../lib/desk";
 const sources = [
   ["Aadhaar", "https://myaadhaar.uidai.gov.in/"],
@@ -178,6 +178,7 @@ export default function Services() {
   const [params] = useSearchParams(),
     active = params.get("section") || "directory",
     [filter, setFilter] = useState("");
+  const directoryInput = useRef(null);
   const sections = [
     ["directory", "Directory"],
     ["rates", "Print rates"],
@@ -213,13 +214,31 @@ export default function Services() {
         <section className="surface">
           <div className="section-heading">
             <h2>Service directory</h2>
-            <input
-              className="table-filter"
-              aria-label="Filter directory"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter directory"
-            />
+            <div className="directory-filter">
+              <Search size={17} aria-hidden="true" />
+              <input
+                className="table-filter"
+                aria-label="Filter directory"
+                autoComplete="off"
+                ref={directoryInput}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter directory"
+              />
+              {filter && (
+                <button
+                  className="directory-clear"
+                  type="button"
+                  aria-label="Clear directory filter"
+                  onClick={() => {
+                    setFilter("");
+                    directoryInput.current?.focus();
+                  }}
+                >
+                  <X size={17} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
           {catalogState === "error" && (
             <p className="callout" role="status">
@@ -229,6 +248,11 @@ export default function Services() {
               </button>
             </p>
           )}
+          <p className="directory-count" role="status">
+            {visible.length
+              ? `${visible.length} ${visible.length === 1 ? "service" : "services"}`
+              : "No services match that search."}
+          </p>
           <div className="directory-list">
             {visible.map((item) => (
               <Link key={item.id} to={item.to}>
@@ -238,9 +262,6 @@ export default function Services() {
               </Link>
             ))}
           </div>
-          {!visible.length && (
-            <p role="status">No services match that search.</p>
-          )}
         </section>
       )}
       {selected === "rates" && (

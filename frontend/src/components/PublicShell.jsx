@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Link,
   NavLink,
@@ -6,7 +13,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { ArrowRight, Search } from "lucide-react";
+import { ArrowRight, Layers3, Search } from "lucide-react";
 import { FEATURES, fromCatalogue, matchesFeature, request } from "../lib/desk";
 const nav = [
   ["Home", "/"],
@@ -143,7 +150,12 @@ function FeatureSearch({ features, onOpen, catalogState }) {
         >
           <div className="tray-heading">
             <span>{value ? "Matching features" : "Available features"}</span>
-            <span>{String(results.length).padStart(2, "0")}</span>
+            <span aria-hidden="true">
+              {String(results.length).padStart(2, "0")}
+            </span>
+            <span role="status" className="sr-only">
+              {results.length} {results.length === 1 ? "feature" : "features"}
+            </span>
           </div>
           <ul id={id} role="listbox" aria-label="Available features">
             {results.map((item, i) => (
@@ -214,8 +226,16 @@ export default function PublicShell() {
     if (!location.hash) window.scrollTo({ top: 0, behavior: "instant" });
   }, [location.pathname, location.search, location.hash]);
   const features = useMemo(() => [...FEATURES, ...fromCatalogue(rows)], [rows]);
+  const openCatalogue = useCallback(() => {
+    setRequested(true);
+  }, []);
+  const serviceRoute =
+    location.pathname === "/print" &&
+    new URLSearchParams(location.search).get("service") === "xerox"
+      ? "xerox"
+      : location.pathname.slice(1) || "home";
   return (
-    <div className="desk">
+    <div className="desk" data-desk-page={serviceRoute}>
       <a href="#desk-content" className="skip-link">
         Skip to content
       </a>
@@ -225,7 +245,7 @@ export default function PublicShell() {
             key={location.key}
             catalogState={catalogState}
             features={features}
-            onOpen={() => setRequested(true)}
+            onOpen={openCatalogue}
           />
           <nav aria-label="Main navigation">
             {nav.map(([name, to]) => (
@@ -235,9 +255,15 @@ export default function PublicShell() {
             ))}
           </nav>
           <Link to="/" className="brand">
+            <span className="brand-emblem" aria-hidden="true">
+              <Layers3 size={17} strokeWidth={1.7} />
+            </span>
             <span className="brand-mark">A&amp;A</span>{" "}
             <span className="brand-name">Online Services</span>
             <span className="sr-only"> home</span>
+          </Link>
+          <Link to="/print" className="nav-action">
+            Start order <ArrowRight size={15} aria-hidden="true" />
           </Link>
         </div>
       </header>

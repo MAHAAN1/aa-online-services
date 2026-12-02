@@ -7,6 +7,7 @@ import {
   name,
 } from "./fixtures.mjs";
 import AxeBuilder from "@axe-core/playwright";
+import { Buffer } from "node:buffer";
 
 const find = (page) =>
   page.getByRole("combobox", { name: "Search features", exact: true });
@@ -498,7 +499,9 @@ test("customer forms and staff sign-in meet automated WCAG A/AA checks", async (
   }
 });
 
-test("the home rate card takes customers to Xerox ordering and full rates", async ({ page }) => {
+test("the home rate card takes customers to Xerox ordering and full rates", async ({
+  page,
+}) => {
   await page.goto("/");
   const rates = page.getByRole("complementary", { name: "Counter rates" });
   await expect(rates.getByText(/₹2/)).toBeVisible();
@@ -508,4 +511,307 @@ test("the home rate card takes customers to Xerox ordering and full rates", asyn
   await page.goBack();
   await rates.getByRole("link", { name: "All printing rates" }).click();
   await expect(page).toHaveURL(/\/services\?section=rates$/);
+});
+
+test("directory filtering announces the result and clears back to the full searchable list", async ({
+  page,
+}) => {
+  await page.goto("/services");
+  const main = page.getByRole("main");
+  const input = main.getByRole("textbox", { name: "Filter directory" });
+  const count = main.getByRole("status");
+  const appointment = main.getByRole("link", { name: /Counter appointment/ });
+  await expect(appointment).toBeVisible();
+  await expect(count).toHaveText(/^\d+ services$/);
+  await input.fill("counter appointment");
+  await expect(count).toHaveText("1 service");
+  await expect(appointment).toBeVisible();
+  await expect(
+    main.getByRole("link", { name: /^Document printing/ }),
+  ).toHaveCount(0);
+  await input.fill("not-a-service");
+  await expect(count).toHaveText("No services match that search.");
+  await expect(appointment).toHaveCount(0);
+  await main.getByRole("button", { name: "Clear directory filter" }).click();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await expect(count).toHaveText(/^\d+ services$/);
+  await appointment.click();
+  await expect(page.getByLabel("Subject", { exact: true })).toHaveValue(
+    "Counter appointment",
+  );
+});
+
+test("file feedback rejects unsupported selections and recalculates the checked image estimate without guessing PDF pages", async ({
+  page,
+  fixtures,
+}) => {
+  await page.goto("/print");
+  const choose = page.getByLabel("Choose documents", { exact: true });
+  const estimate = page.getByRole("status", {
+    name: "Live estimate",
+    exact: true,
+  });
+  const pay = page.getByRole("button", { name: "Continue to payment" });
+  await expect(estimate).toHaveText(/Add a document for an estimate/);
+  await choose.setInputFiles({
+    name: "fixture-note.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("A synthetic note in an unsupported format."),
+  });
+  await expect(page.getByRole("alert")).toHaveText(/Choose a PDF, PNG or JPEG/);
+  await expect(pay).toBeDisabled();
+  const image = {
+    name: "fixture-pixel.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF7kAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  };
+  await choose.setInputFiles(image);
+  await expect(choose).toHaveAccessibleDescription(
+    /1 of 20 documents selected/,
+  );
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(estimate).toContainText("Estimated total");
+  await expect(estimate.getByText("₹2", { exact: true })).toBeVisible();
+  const copies = page.getByRole("spinbutton", { name: "Copies", exact: true });
+  await page.getByLabel("Full name", { exact: true }).fill(name);
+  await page.getByLabel("Phone number", { exact: true }).fill(phone);
+  await copies.fill("0");
+  await expect(estimate).toContainText("Check the copy count");
+  await pay.click();
+  await expect(copies).toBeFocused();
+  expect(fixtures.requests.filter((r) => r.key.startsWith("POST"))).toEqual([]);
+  await copies.fill("2");
+  await page
+    .getByRole("combobox", { name: "Service", exact: true })
+    .selectOption("xerox");
+  await page
+    .getByRole("combobox", { name: "Colour", exact: true })
+    .selectOption("color");
+  await page.getByRole("checkbox", { name: /lamination/i }).check();
+  await page.getByRole("checkbox", { name: /spiral binding/i }).check();
+  await expect(estimate.getByText("₹100", { exact: true })).toBeVisible();
+  await choose.setInputFiles(onePagePdf());
+  await expect(choose).toHaveAccessibleDescription(
+    /2 of 20 documents selected/,
+  );
+  await expect(estimate).toContainText("Known charges (excludes PDFs)");
+  await expect(estimate).toContainText(
+    "PDF pages will be checked by the server.",
+  );
+  await expect(estimate.getByText("₹100", { exact: true })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Remove " + image.name, exact: true })
+    .click();
+  await expect(choose).toBeFocused();
+  // With only a PDF and the fixed binding fee, ₹40 is known but not a total.
+  await expect(estimate.getByText("₹40", { exact: true })).toBeVisible();
+  await page.getByRole("checkbox", { name: /spiral binding/i }).uncheck();
+  await expect(estimate).toContainText("Total after PDF page count");
+  await expect(estimate.getByText(/₹/)).toHaveCount(0);
+  expect(fixtures.requests.filter((r) => r.key.startsWith("POST"))).toEqual([]);
+});
+
+async function paste(phoneInput, value) {
+  await phoneInput.evaluate((element, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, value);
+}
+
+function expectTrackingRequests(fixtures, count) {
+  const tracking = fixtures.requests.filter((c) =>
+    c.key.endsWith(" /orders/track"),
+  );
+  expect(tracking).toHaveLength(count);
+  for (const call of tracking) {
+    const query = call.key.startsWith("POST")
+      ? JSON.parse(call.body)
+      : Object.fromEntries(call.url.searchParams);
+    expect(query).toMatchObject({ order_number: reference, phone });
+  }
+}
+
+test("tracking validates the phone, refreshes the same request, preserves the last result on failure, and clears it on editing", async ({
+  page,
+  fixtures,
+}) => {
+  fixtures.orderCreated = true;
+  await page.goto("/track?order=" + reference);
+  const phoneInput = page.getByLabel("Phone number", { exact: true });
+  const submit = page.getByRole("button", { name: "Track order", exact: true });
+  await phoneInput.fill("01234");
+  await page.getByLabel("Order number", { exact: true }).focus();
+  await expect(phoneInput).toHaveAttribute("aria-invalid", "true");
+  await expect(phoneInput).toHaveAccessibleDescription(
+    /Enter a 10-digit phone number/,
+  );
+  await submit.click();
+  expectTrackingRequests(fixtures, 0);
+
+  await phoneInput.focus();
+  await paste(phoneInput, "+91 00000 00000");
+  await expect(phoneInput).toHaveValue(phone);
+  await expect(phoneInput).not.toHaveAttribute("aria-invalid", "true");
+  await submit.click();
+  const received = page.getByRole("heading", { name: "Received", exact: true });
+  await expect(received).toBeFocused();
+  await expect(
+    page.getByRole("status").getByText(reference, { exact: true }),
+  ).toBeVisible();
+
+  const refresh = page.getByRole("button", { name: "Refresh status" });
+  fixtures.trackingAvailable = false;
+  await refresh.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Showing the previous result.",
+  );
+  await expect(received).toBeVisible();
+  fixtures.trackingAvailable = true;
+  fixtures.orderStatus = "ready";
+  await refresh.click();
+  await expect(
+    page.getByRole("heading", { name: "Ready", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Your order is ready for collection."),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("list", { name: "Order progress" })
+      .getByText("Ready", { exact: true }),
+  ).toHaveAttribute("aria-current", "step");
+  expectTrackingRequests(fixtures, 3);
+
+  await phoneInput.focus();
+  await paste(phoneInput, "+91 11111 11111");
+  await expect(phoneInput).toHaveValue("1111111111");
+  await expect(refresh).toHaveCount(0);
+  await expect(
+    page.getByRole("status").getByText(reference, { exact: true }),
+  ).toHaveCount(0);
+  expectTrackingRequests(fixtures, 3);
+});
+
+test("the saved receipt can check capture and copy its reference without opening another checkout", async ({
+  page,
+  fixtures,
+}) => {
+  await page.addInitScript(() => {
+    // Deterministic synthetic clipboard: both the permission and refusal paths
+    // execute through the real button without reading a device clipboard.
+    window.qaClipboard = { last: "", deny: false };
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text) => {
+          if (window.qaClipboard.deny)
+            throw new Error("Fixture clipboard denied");
+          window.qaClipboard.last = text;
+        },
+      },
+    });
+  });
+  fixtures.checkout = "pending";
+  await beginXerox(page);
+  const refresh = page.getByRole("button", { name: "Refresh payment status" });
+  const copy = page.getByRole("button", { name: "Copy reference" });
+  await expect(
+    page.getByRole("heading", { name: "Order saved" }),
+  ).toBeVisible();
+  await copy.click();
+  await expect(
+    page.getByRole("status").getByText("Reference copied."),
+  ).toBeVisible();
+  expect(await page.evaluate(() => window.qaClipboard.last)).toBe(reference);
+  await page.evaluate(() => {
+    window.qaClipboard.deny = true;
+  });
+  await copy.click();
+  await expect(
+    page.getByRole("status").getByText(/Couldn’t copy automatically/),
+  ).toBeVisible();
+  expect(await page.evaluate(() => getSelection().toString())).toBe(reference);
+
+  await refresh.click();
+  await expect(
+    page.getByRole("status").getByText(/hasn’t confirmed a payment/),
+  ).toBeVisible();
+  await expect(paidHeading(page)).toHaveCount(0);
+  fixtures.trackingAvailable = false;
+  await refresh.click();
+  await expect(
+    page.getByRole("status").getByText(/status could not be refreshed/),
+  ).toBeVisible();
+  await expect(page.getByText(reference, { exact: true })).toBeVisible();
+  fixtures.trackingAvailable = true;
+  fixtures.paid = true;
+  await refresh.click();
+  await expect(paidHeading(page)).toBeFocused();
+  await expect(refresh).toHaveCount(0);
+  expectTrackingRequests(fixtures, 3);
+  expect(
+    fixtures.requests
+      .filter((r) => r.key.startsWith("POST") && !r.key.endsWith("/track"))
+      .map((r) => r.key),
+  ).toEqual([
+    "POST /orders/create",
+    "POST /payments/create",
+    "POST /payments/verify",
+  ]);
+});
+
+test("an application recovers from fee-check downtime and requires review of a changed fee before opening checkout", async ({
+  page,
+  fixtures,
+}) => {
+  fixtures.tariffServiceAvailable = false;
+  await openApplication(page);
+  await expect(
+    page.getByRole("heading", { name: "Application fee could not be checked" }),
+  ).toBeVisible();
+  const choose = page.getByLabel("Choose documents");
+  const retry = page.getByRole("button", { name: "Try fee check again" });
+  const pay = page.getByRole("button", { name: "Continue to payment" });
+  await expect(choose).toHaveCount(0);
+  await expect(pay).toHaveCount(0);
+  fixtures.tariffServiceAvailable = true;
+  await retry.click();
+  await expect(page.getByText("₹125", { exact: true })).toBeVisible();
+  await page.getByLabel("Full name", { exact: true }).fill(name);
+  await page.getByLabel("Phone number", { exact: true }).fill(phone);
+  await choose.setInputFiles(onePagePdf());
+  fixtures.applicationServiceFee = 120;
+  await pay.click();
+  await expect(page.getByRole("alert")).toContainText(/approved fee changed/i);
+  await expect(pay).toHaveCount(0);
+  expect(fixtures.orderCreated).toBe(false);
+  expect(
+    fixtures.requests.filter((r) => r.key.startsWith("POST")).map((r) => r.key),
+  ).toEqual(["POST /applications/create"]);
+
+  await retry.click();
+  await expect(page.getByText("₹135", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("fixture-one-page.pdf", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Full name", { exact: true })).toHaveValue(name);
+  await expect(
+    page.getByRole("button", { name: "Complete simulated checkout" }),
+  ).toHaveCount(0);
+  await pay.click();
+  await page
+    .getByRole("button", { name: "Complete simulated checkout" })
+    .click();
+  await expect(paidHeading(page)).toBeVisible();
+  await expect(page.getByText("₹135", { exact: true })).toBeVisible();
 });

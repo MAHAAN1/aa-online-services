@@ -1,10 +1,8 @@
-# A&A storefront design reference
+# A&A storefront design
 
-**Reference:** [Stillwell](https://iamjimthefish.github.io/openui/examples/stillwell-bottled-silence/) from the [OpenUI Codex example gallery](https://github.com/IamJimtheFish/openui).
+The visual reference is the customer's BioForge screenshot, part of [Phenomenon Studio's BioForge concept](https://dribbble.com/shots/26850448-Biotech-Website-Design-BioForge). The A&A implementation is original; it does not reuse that design's brand, source code, artwork, or solar imagery.
 
-## Composition
-
-- Set a clear editorial headline beside one useful object: a frosted rate card. Adapt the example's focus and whitespace, not its product, artwork, copy, or code.
-- Give Print the primary action and Track order the secondary action. Use the rate card to link to Xerox and the full pricing page. Keep the feature search in the top-left and the real directory below the hero.
-- On small screens show the heading and actions before rates and service cards. Use readable type, visible keyboard focus, and static artwork that does not need animation.
-- Keep the existing React routes and checkout, upload, tracking and staff contracts. This is a design reference only; no plugin, model, or external assets run in the storefront.
+- Use a dark slate canvas, a floating smoky-glass navigation bar, and warm amber for the primary action. Keep feature search in the upper-left and show the directory on focus, before the customer has to type.
+- A photographic stage pairs a compact service chooser with a large picture. Choosing a service updates the picture, useful details, and the route the action opens. The photography illustrates the type of service, not A&A's premises or equipment.
+- Secondary pages keep the materials and colour system but give the forms priority. Filter results, file selection, validation, and order progress give functional feedback rather than decorative animations. Keep the full customer flow usable with keyboard, touch, and reduced motion.
+- Photography is self-hosted; see [photo credits](./image-credits.md). Customer documents and payment details do not go to photography providers. Preview and production protections still apply.

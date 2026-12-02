@@ -76,8 +76,12 @@ export const test = base.extend({
     async ({ context, page }, use) => {
       const state = {
         tariffAvailable: true,
+        tariffServiceAvailable: true,
+        applicationServiceFee: 110,
         catalogueUnavailable: false,
         noticeUnavailable: false,
+        trackingAvailable: true,
+        orderStatus: "received",
         checkout: "captured",
         paid: false,
         orderCreated: false,
@@ -139,6 +143,11 @@ export const test = base.extend({
           contentType: req.headers()["content-type"],
         };
         state.requests.push(call);
+        const applicationPricing = {
+          government_fee: 15,
+          service_fee: state.applicationServiceFee,
+          total_amount: 15 + state.applicationServiceFee,
+        };
 
         switch (key) {
           case "GET /orders/services":
@@ -186,6 +195,12 @@ export const test = base.extend({
               updated_at: "2026-12-02T10:00:00Z",
             });
           case "GET /applications/quote":
+            if (!state.tariffServiceAvailable)
+              return respond(503, {
+                status: "error",
+                message:
+                  "The application fee service is temporarily unavailable.",
+              });
             if (
               u.searchParams.get("application_name") !==
                 "Synthetic application notice" ||
@@ -198,11 +213,7 @@ export const test = base.extend({
               });
             return respond(200, {
               status: "ok",
-              pricing: {
-                government_fee: 15,
-                service_fee: 110,
-                total_amount: 125,
-              },
+              pricing: applicationPricing,
             });
           case "POST /applications/create": {
             const form = await new Response(req.postDataBuffer(), {
@@ -212,30 +223,35 @@ export const test = base.extend({
             if (
               !state.tariffAvailable ||
               form.get("application_name") !== "Synthetic application notice" ||
-              form.get("service_fee") !== "110" ||
-              form.get("government_fee") !== "15" ||
               !file
             )
               return respond(400, {
                 status: "error",
                 message: "Application fixture mismatch",
               });
+            if (
+              form.get("service_fee") !==
+                String(applicationPricing.service_fee) ||
+              form.get("government_fee") !==
+                String(applicationPricing.government_fee)
+            )
+              return respond(409, {
+                status: "error",
+                message:
+                  "The approved fee changed. Refresh the application quote.",
+              });
             state.orderCreated = true;
-            state.application = true;
+            state.orderAmount = applicationPricing.total_amount;
             return respond(201, {
               status: "ok",
               checkout_token: token,
-              order: { ...fakeOrder, amount: 125 },
+              order: { ...fakeOrder, amount: state.orderAmount },
               application: {
                 application_name: "Synthetic application notice",
                 application_status: "received",
               },
               documents: [],
-              pricing: {
-                government_fee: 15,
-                service_fee: 110,
-                total_amount: 125,
-              },
+              pricing: applicationPricing,
             });
           }
           case "GET /enquiries/track":
@@ -275,6 +291,7 @@ export const test = base.extend({
                 message: "Invalid fixture order",
               });
             state.orderCreated = true;
+            state.orderAmount = fakeOrder.amount;
             return respond(201, {
               status: "ok",
               order: fakeOrder,
@@ -301,7 +318,7 @@ export const test = base.extend({
                 order_id: fakeOrder.id,
                 order_number: reference,
                 razorpay_order_id: gatewayId,
-                amount: state.application ? 12500 : 500,
+                amount: state.orderAmount * 100,
                 currency: "INR",
               },
             });
@@ -322,23 +339,29 @@ export const test = base.extend({
                 status: "pending",
                 payment_status: "authorized",
                 message: "Payment is authorized but not yet captured.",
-                order: fakeOrder,
+                order: { ...fakeOrder, amount: state.orderAmount },
               });
             state.paid = true;
             return respond(200, {
               status: "ok",
               payment_status: "paid",
               payment_id: paymentId,
-              amount: state.application ? 12500 : 500,
+              amount: state.orderAmount * 100,
               order: {
                 ...fakeOrder,
                 payment_status: "paid",
-                paid_amount: state.application ? 125 : 5,
+                amount: state.orderAmount,
+                paid_amount: state.orderAmount,
               },
             });
           }
           case "GET /orders/track":
           case "POST /orders/track": {
+            if (!state.trackingAvailable)
+              return respond(503, {
+                status: "error",
+                message: "The tracking service is temporarily unavailable.",
+              });
             const query =
               req.method() === "POST"
                 ? req.postDataJSON()
@@ -356,8 +379,12 @@ export const test = base.extend({
               status: "ok",
               order: {
                 ...fakeOrder,
+                status: state.orderStatus,
+                amount: state.orderAmount ?? fakeOrder.amount,
                 payment_status: state.paid ? "paid" : "pending",
-                paid_amount: state.paid ? 5 : 0,
+                paid_amount: state.paid
+                  ? (state.orderAmount ?? fakeOrder.amount)
+                  : 0,
               },
             });
           }
