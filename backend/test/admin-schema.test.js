@@ -56,3 +56,18 @@ test("migration is rerunnable, canonical email is unique, and only the API servi
   assert.equal(await current(), null);
   await db.exec("reset role");
 });
+
+test("legacy cleanup runs only for staff infrastructure and legacy functions have fixed lookup paths", async () => {
+  const hardening = await sql("migrations/002_legacy_function_access.sql");
+  await db.exec(hardening);
+  await db.exec(`create function public.delete_expired_files() returns void language plpgsql security definer as $$ begin return; end $$;
+    create function public.update_service_application_timestamp() returns trigger language plpgsql as $$ begin return new; end $$;`);
+  await db.exec(hardening);
+  await db.exec(hardening);
+  for (const role of ["anon", "authenticated", "service_role"]) {
+    const { rows } = await db.query("select has_function_privilege($1, 'public.delete_expired_files()', 'execute') as allowed", [role]);
+    assert.equal(rows[0].allowed, role === "service_role");
+  }
+  const { rows } = await db.query("select proconfig from pg_proc where oid in ('public.delete_expired_files()'::regprocedure, 'public.update_service_application_timestamp()'::regprocedure)");
+  assert.ok(rows.every((row) => row.proconfig[0].startsWith("search_path=pg_catalog,")));
+});
