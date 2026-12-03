@@ -827,3 +827,20 @@ test("staff logout revokes the server session and clears the browser token", asy
   expect(fixtures.requests.filter((r) => r.key === "POST /admin/logout")).toHaveLength(1);
   expect(await page.evaluate(() => sessionStorage.getItem("aa_admin_token"))).toBeNull();
 });
+
+test("estimate handles odd duplex pages and carries the chosen options to an uploaded file", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: "Estimate a print" }).click();
+  const estimator = page.getByRole("region", { name: "Estimate your print" });
+  const pages = estimator.getByLabel("Pages", { exact: true });
+  await pages.fill("0");
+  await expect(estimator.getByText("Enter 1–9,999 pages.")).toBeVisible();
+  await pages.fill("3");
+  await estimator.getByText("Colour", { exact: true }).click();
+  await estimator.getByLabel("Print sides").selectOption("double");
+  await expect(estimator.getByText("₹13", { exact: true })).toBeVisible();
+  await estimator.getByRole("link", { name: "Print with these options" }).click();
+  await page.getByLabel("Choose documents").setInputFiles(onePagePdf());
+  await expect(page.getByRole("combobox", { name: "Colour", exact: true })).toHaveValue("color");
+  await expect(page.getByRole("combobox", { name: "Sides", exact: true })).toHaveValue("double");
+});

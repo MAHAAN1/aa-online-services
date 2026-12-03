@@ -105,8 +105,8 @@ export default function PrintOrder() {
       id: String(++sequence.current),
       service_type: startType,
       copies: 1,
-      sides: "single",
-      color_mode: "bw",
+      sides: params.get("sides") === "double" ? "double" : "single",
+      color_mode: params.get("ink") === "color" ? "color" : "bw",
     }));
     setDocs((ds) => [...ds, ...newDocs]);
   }

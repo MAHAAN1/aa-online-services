@@ -59,7 +59,7 @@ export const FEATURES = [
     "Print rates",
     "Pricing",
     "/services?section=rates",
-    "price costs finishing tariff",
+    "price costs finishing tariff estimate calculator",
   ],
   [
     "portals",
