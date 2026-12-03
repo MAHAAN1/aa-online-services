@@ -1,3 +1,4 @@
+import { fetchOfficial, trustedSource } from "../security/official-sources.js";
 import express from "express";
 import { PDFParse } from "pdf-parse";
 
@@ -12,6 +13,7 @@ const REQUEST_TIMEOUT = 30000;
 const MAX_TGPSC_PDFS = 20;
 const MAX_SSC_PDFS = 30;
 
+let inFlight;
 let cache = {
   data: null,
   expiresAt: 0,
@@ -22,113 +24,57 @@ let cache = {
 ============================================================ */
 
 const SOURCES = {
-  tgpsc:
-    "https://websitenew.tgpsc.gov.in/",
+  tgpsc: "https://websitenew.tgpsc.gov.in/",
 
-  tgpscDirectRecruitment:
-    "https://websitenew.tgpsc.gov.in/directRecruitment",
+  tgpscDirectRecruitment: "https://websitenew.tgpsc.gov.in/directRecruitment",
 
-  tgpscNotifications:
-    "https://websitenew.tgpsc.gov.in/notifications",
+  tgpscNotifications: "https://websitenew.tgpsc.gov.in/notifications",
 
-  ssc:
-    "https://ssc.gov.in/",
+  ssc: "https://ssc.gov.in/",
 
-  sscNoticeBoard:
-    "https://ssc.gov.in/home/notice-board",
+  sscNoticeBoard: "https://ssc.gov.in/home/notice-board",
 
-  sscApply:
-    "https://ssc.gov.in/home/apply",
+  sscApply: "https://ssc.gov.in/home/apply",
 
-  epass:
-    "https://telanganaepass.cgg.gov.in/",
+  epass: "https://telanganaepass.cgg.gov.in/",
 
-  epassFresh:
-    "https://telanganaepass.cgg.gov.in/FreshRegistration202627.do",
+  epassFresh: "https://telanganaepass.cgg.gov.in/FreshRegistration202627.do",
 
-  nsp:
-    "https://scholarships.gov.in/All-Scholarships",
+  nsp: "https://scholarships.gov.in/All-Scholarships",
 };
 
 /* ============================================================
    HTTP
 ============================================================ */
 
-async function fetchResponse(
-  url,
-  accept = "*/*"
-) {
-  if (!url) {
-    throw new Error(
-      "Government source URL is missing."
-    );
-  }
-
-  const response = await fetch(
-    url,
-    {
-      method: "GET",
-
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 A&A-Online-Services/1.0",
-
-        Accept: accept,
-      },
-
-      signal:
-        AbortSignal.timeout(
-          REQUEST_TIMEOUT
-        ),
-    }
-  );
-
-  if (!response.ok) {
-    throw new Error(
-      `${response.status} ${response.statusText}`
-    );
-  }
-
-  return response;
-}
-
 async function fetchText(url) {
-  const response =
-    await fetchResponse(
+  return (
+    await fetchOfficial(
       url,
-      "text/html,application/xhtml+xml"
-    );
-
-  return response.text();
+      "text/html,application/xhtml+xml",
+      2 * 1024 * 1024,
+      REQUEST_TIMEOUT,
+    )
+  ).toString("utf8");
 }
-
 async function fetchPdfText(url) {
-  const response =
-    await fetchResponse(
-      url,
-      "application/pdf,*/*"
-    );
-
-  const buffer = Buffer.from(
-    await response.arrayBuffer()
+  const buffer = await fetchOfficial(
+    url,
+    "application/pdf",
+    8 * 1024 * 1024,
+    REQUEST_TIMEOUT,
   );
-
   const parser = new PDFParse({
     data: buffer,
   });
 
   try {
-    const result =
-      await parser.getText();
+    const result = await parser.getText({ first: 32 });
 
     return {
-      text:
-        result?.text || "",
+      text: result?.text || "",
 
-      pages:
-        result?.total ||
-        result?.numpages ||
-        null,
+      pages: result?.total || result?.numpages || null,
     };
   } finally {
     await parser.destroy();
@@ -139,186 +85,75 @@ async function fetchPdfText(url) {
    TEXT HELPERS
 ============================================================ */
 
-function decodeHtml(
-  text = ""
-) {
+function decodeHtml(text = "") {
   return text
-    .replace(
-      /&nbsp;/gi,
-      " "
-    )
-    .replace(
-      /&amp;/gi,
-      "&"
-    )
-    .replace(
-      /&quot;/gi,
-      '"'
-    )
-    .replace(
-      /&#39;/gi,
-      "'"
-    )
-    .replace(
-      /&#x27;/gi,
-      "'"
-    )
-    .replace(
-      /&lt;/gi,
-      "<"
-    )
-    .replace(
-      /&gt;/gi,
-      ">"
-    );
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#x27;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">");
 }
 
-function cleanHtml(
-  text = ""
-) {
+function cleanHtml(text = "") {
   return decodeHtml(
     text
-      .replace(
-        /<script[\s\S]*?<\/script>/gi,
-        " "
-      )
-      .replace(
-        /<style[\s\S]*?<\/style>/gi,
-        " "
-      )
-      .replace(
-        /<noscript[\s\S]*?<\/noscript>/gi,
-        " "
-      )
-      .replace(
-        /<br\s*\/?>/gi,
-        "\n"
-      )
-      .replace(
-        /<\/(p|div|li|tr|td|th|h1|h2|h3|h4|section)>/gi,
-        "\n"
-      )
-      .replace(
-        /<[^>]+>/g,
-        " "
-      )
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|tr|td|th|h1|h2|h3|h4|section)>/gi, "\n")
+      .replace(/<[^>]+>/g, " "),
   )
-    .replace(
-      /\r/g,
-      ""
-    )
-    .replace(
-      /[ \t]+/g,
-      " "
-    )
-    .replace(
-      /\n\s*\n+/g,
-      "\n"
-    )
+    .replace(/\r/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
     .trim();
 }
 
-function cleanPdfText(
-  text = ""
-) {
+function cleanPdfText(text = "") {
   return text
-    .replace(
-      /\u00a0/g,
-      " "
-    )
-    .replace(
-      /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,
-      " "
-    )
-    .replace(
-      /\r/g,
-      ""
-    )
-    .replace(
-      /[ \t]+/g,
-      " "
-    )
-    .replace(
-      /\n{3,}/g,
-      "\n\n"
-    )
+    .replace(/\u00a0/g, " ")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ")
+    .replace(/\r/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
-function lines(
-  text = ""
-) {
+function lines(text = "") {
   return cleanPdfText(text)
     .split(/\n+/)
-    .map(
-      (line) =>
-        line
-          .replace(
-            /\s+/g,
-            " "
-          )
-          .trim()
-    )
+    .map((line) => line.replace(/\s+/g, " ").trim())
     .filter(Boolean);
 }
 
-function unique(
-  values = []
-) {
+function unique(values = []) {
   return [
     ...new Map(
       values
         .filter(Boolean)
-        .map(
-          (value) => [
-            String(value).trim(),
-            String(value).trim(),
-          ]
-        )
+        .map((value) => [String(value).trim(), String(value).trim()]),
     ).values(),
   ];
 }
 
-function uniqueById(
-  items = []
-) {
-  return [
-    ...new Map(
-      items.map(
-        (item) => [
-          item.id,
-          item,
-        ]
-      )
-    ).values(),
-  ];
+function uniqueById(items = []) {
+  return [...new Map(items.map((item) => [item.id, item])).values()];
 }
 
-function absoluteUrl(
-  href,
-  base
-) {
+function absoluteUrl(href, base) {
   try {
-    return new URL(
-      href,
-      base
-    ).toString();
+    return trustedSource(new URL(href, base))?.href ?? null;
   } catch {
     return null;
   }
 }
 
-function isPdfUrl(
-  url = ""
-) {
+function isPdfUrl(url = "") {
   return (
-    /\.pdf(?:$|\?)/i.test(
-      url
-    ) ||
-    /\/preview\//i.test(
-      url
-    ) ||
-    /pdf/i.test(url)
+    /\.pdf(?:$|\?)/i.test(url) || /\/preview\//i.test(url) || /pdf/i.test(url)
   );
 }
 
@@ -326,26 +161,15 @@ function isPdfUrl(
    HTML LINK EXTRACTION
 ============================================================ */
 
-function extractAnchors(
-  html,
-  base
-) {
+function extractAnchors(html, base) {
   const result = [];
 
-  const regex =
-    /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const regex = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match;
 
-  while (
-    (match =
-      regex.exec(html))
-  ) {
-    const url =
-      absoluteUrl(
-        match[1],
-        base
-      );
+  while ((match = regex.exec(html))) {
+    const url = absoluteUrl(match[1], base);
 
     if (!url) {
       continue;
@@ -354,10 +178,7 @@ function extractAnchors(
     result.push({
       url,
 
-      text:
-        cleanHtml(
-          match[2]
-        ),
+      text: cleanHtml(match[2]),
     });
   }
 
@@ -368,108 +189,70 @@ function extractAnchors(
    DATE HELPERS
 ============================================================ */
 
-function parseDate(
-  value
-) {
+function parseDate(value) {
   if (!value) {
     return null;
   }
 
-  const match =
-    String(value).match(
-      /(\d{1,2})[./-](\d{1,2})[./-](20\d{2})/
-    );
+  const match = String(value).match(/(\d{1,2})[./-](\d{1,2})[./-](20\d{2})/);
 
   if (!match) {
     return null;
   }
 
-  return `${match[3]}-${match[2].padStart(
+  return `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(
     2,
-    "0"
-  )}-${match[1].padStart(
-    2,
-    "0"
+    "0",
   )}`;
 }
 
-function formatDate(
-  value
-) {
+function formatDate(value) {
   if (!value) {
     return null;
   }
 
-  const date =
-    new Date(
-      `${value}T00:00:00+05:30`
-    );
+  const date = new Date(`${value}T00:00:00+05:30`);
 
-  if (
-    Number.isNaN(
-      date.getTime()
-    )
-  ) {
+  if (Number.isNaN(date.getTime())) {
     return value;
   }
 
-  return date.toLocaleDateString(
-    "en-IN",
-    {
-      day: "2-digit",
-      month: "long",
-      year: "numeric",
-    }
-  );
+  return date.toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
 }
 
-function daysRemaining(
-  endDate
-) {
+function daysRemaining(endDate) {
   if (!endDate) {
     return null;
   }
 
-  const end =
-    new Date(
-      `${endDate}T23:59:59+05:30`
-    );
+  const end = new Date(`${endDate}T23:59:59+05:30`);
 
-  return Math.ceil(
-    (end.getTime() -
-      Date.now()) /
-      86400000
-  );
+  return Math.ceil((end.getTime() - Date.now()) / 86400000);
 }
 
-function isOpen(
-  endDate
-) {
+function isOpen(endDate) {
   if (!endDate) {
     return true;
   }
 
-  return (
-    daysRemaining(
-      endDate
-    ) >= 0
-  );
+  return daysRemaining(endDate) >= 0;
 }
 
 /* ============================================================
    APPLICATION DATE EXTRACTION
 ============================================================ */
 
-function extractApplicationDates(
-  text
-) {
+function extractApplicationDates(text) {
   const result = {
     start: null,
     end: null,
   };
 
-  const source =
-    cleanPdfText(text);
+  const source = cleanPdfText(text);
 
   const rangePatterns = [
     /submission of online applications?\s*(?:from|between)?\s*:?\s*(\d{1,2}[./-]\d{1,2}[./-]20\d{2})\s*(?:to|till|upto|up to|–|-)\s*(\d{1,2}[./-]\d{1,2}[./-]20\d{2})/i,
@@ -479,22 +262,13 @@ function extractApplicationDates(
     /(\d{1,2}[./-]\d{1,2}[./-]20\d{2})\s*(?:to|till|upto|up to|–|-)\s*(\d{1,2}[./-]\d{1,2}[./-]20\d{2})/i,
   ];
 
-  for (
-    const pattern of rangePatterns
-  ) {
-    const match =
-      source.match(pattern);
+  for (const pattern of rangePatterns) {
+    const match = source.match(pattern);
 
     if (match) {
-      result.start =
-        parseDate(
-          match[1]
-        );
+      result.start = parseDate(match[1]);
 
-      result.end =
-        parseDate(
-          match[2]
-        );
+      result.end = parseDate(match[2]);
 
       break;
     }
@@ -509,19 +283,11 @@ function extractApplicationDates(
   ];
 
   if (!result.start) {
-    for (
-      const pattern of startPatterns
-    ) {
-      const match =
-        source.match(
-          pattern
-        );
+    for (const pattern of startPatterns) {
+      const match = source.match(pattern);
 
       if (match) {
-        result.start =
-          parseDate(
-            match[1]
-          );
+        result.start = parseDate(match[1]);
 
         break;
       }
@@ -541,19 +307,11 @@ function extractApplicationDates(
   ];
 
   if (!result.end) {
-    for (
-      const pattern of endPatterns
-    ) {
-      const match =
-        source.match(
-          pattern
-        );
+    for (const pattern of endPatterns) {
+      const match = source.match(pattern);
 
       if (match) {
-        result.end =
-          parseDate(
-            match[1]
-          );
+        result.end = parseDate(match[1]);
 
         break;
       }
@@ -567,107 +325,52 @@ function extractApplicationDates(
    SECTION EXTRACTION
 ============================================================ */
 
-function findSection(
-  text,
-  startPatterns = [],
-  endPatterns = []
-) {
-  const source =
-    cleanPdfText(text);
+function findSection(text, startPatterns = [], endPatterns = []) {
+  const source = cleanPdfText(text);
 
   let startIndex = -1;
   let startLength = 0;
 
-  for (
-    const pattern of startPatterns
-  ) {
-    const match =
-      source.match(
-        pattern
-      );
+  for (const pattern of startPatterns) {
+    const match = source.match(pattern);
 
-    if (
-      match &&
-      (
-        startIndex === -1 ||
-        match.index < startIndex
-      )
-    ) {
-      startIndex =
-        match.index;
+    if (match && (startIndex === -1 || match.index < startIndex)) {
+      startIndex = match.index;
 
-      startLength =
-        match[0].length;
+      startLength = match[0].length;
     }
   }
 
-  if (
-    startIndex === -1
-  ) {
+  if (startIndex === -1) {
     return "";
   }
 
-  const contentStart =
-    startIndex +
-    startLength;
+  const contentStart = startIndex + startLength;
 
-  let endIndex =
-    source.length;
+  let endIndex = source.length;
 
-  for (
-    const pattern of endPatterns
-  ) {
-    const remaining =
-      source.slice(
-        contentStart
-      );
+  for (const pattern of endPatterns) {
+    const remaining = source.slice(contentStart);
 
-    const match =
-      remaining.match(
-        pattern
-      );
+    const match = remaining.match(pattern);
 
-    if (
-      match &&
-      match.index >= 0
-    ) {
-      endIndex =
-        Math.min(
-          endIndex,
-          contentStart +
-            match.index
-        );
+    if (match && match.index >= 0) {
+      endIndex = Math.min(endIndex, contentStart + match.index);
     }
   }
 
-  return source
-    .slice(
-      contentStart,
-      endIndex
-    )
-    .trim();
+  return source.slice(contentStart, endIndex).trim();
 }
 
 /* ============================================================
    SIMPLE REQUIREMENT CLEANING
 ============================================================ */
 
-function cleanRequirementLine(
-  value
-) {
+function cleanRequirementLine(value) {
   return String(value)
-    .replace(
-      /^\s*(?:\(?\d+[.)]\)?|[a-z][.)])\s*/i,
-      ""
-    )
-    .replace(
-      /^\s*[-•●▪]\s*/,
-      ""
-    )
-    .replace(
-      /\s+/g,
-      " "
-    )
+    .replace(/^\s*(?:\(?\d+[.)]\)?|[a-z][.)])\s*/i, "")
+    .replace(/^\s*[-•●▪]\s*/, "")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -684,13 +387,8 @@ function cleanRequirementLine(
   -> "SSC Memo / 10th Class Certificate"
 */
 
-function normalizeDocumentName(
-  value
-) {
-  let text =
-    cleanRequirementLine(
-      value
-    );
+function normalizeDocumentName(value) {
+  let text = cleanRequirementLine(value);
 
   if (!text) {
     return null;
@@ -702,215 +400,108 @@ function normalizeDocumentName(
 
   if (
     /^(bring|produce|submit|upload|download|candidate shall|applicant shall|the candidate|the applicant|originals? to be|photocopies? to be)/i.test(
-      text
+      text,
     )
   ) {
-    text =
-      text
-        .replace(
-          /^(bring|produce|submit|upload|download)\s+/i,
-          ""
-        )
-        .trim();
+    text = text
+      .replace(/^(bring|produce|submit|upload|download)\s+/i, "")
+      .trim();
   }
 
   /*
     Standardize common names.
   */
 
-  text =
-    text.replace(
-      /\bmatriculation\b/gi,
-      "SSC"
-    );
+  text = text.replace(/\bmatriculation\b/gi, "SSC");
 
-  text =
-    text.replace(
-      /\b10th\s+(?:class|standard)\b/gi,
-      "SSC"
-    );
+  text = text.replace(/\b10th\s+(?:class|standard)\b/gi, "SSC");
 
-  text =
-    text.replace(
-      /\bsecondary\s+school\s+certificate\b/gi,
-      "SSC"
-    );
+  text = text.replace(/\bsecondary\s+school\s+certificate\b/gi, "SSC");
 
-  text =
-    text.replace(
-      /\bintermediate\b/gi,
-      "Intermediate"
-    );
+  text = text.replace(/\bintermediate\b/gi, "Intermediate");
 
-  text =
-    text.replace(
-      /\b12th\s+(?:class|standard)\b/gi,
-      "Intermediate"
-    );
+  text = text.replace(/\b12th\s+(?:class|standard)\b/gi, "Intermediate");
 
-  text =
-    text.replace(
-      /\bgraduation\s+certificate\b/gi,
-      "Degree Certificate"
-    );
+  text = text.replace(/\bgraduation\s+certificate\b/gi, "Degree Certificate");
 
-  text =
-    text.replace(
-      /\bdegree\/diploma\b/gi,
-      "Degree / Diploma Certificate"
-    );
+  text = text.replace(/\bdegree\/diploma\b/gi, "Degree / Diploma Certificate");
 
-  text =
-    text.replace(
-      /\baadhar\b/gi,
-      "Aadhaar Card"
-    );
+  text = text.replace(/\baadhar\b/gi, "Aadhaar Card");
 
-  text =
-    text.replace(
-      /\baadhaar\b/gi,
-      "Aadhaar Card"
-    );
+  text = text.replace(/\baadhaar\b/gi, "Aadhaar Card");
 
-  text =
-    text.replace(
-      /\bpan\s+card\b/gi,
-      "PAN Card"
-    );
+  text = text.replace(/\bpan\s+card\b/gi, "PAN Card");
 
-  text =
-    text.replace(
-      /\bcaste\s+certificate\b/gi,
-      "Caste Certificate"
-    );
+  text = text.replace(/\bcaste\s+certificate\b/gi, "Caste Certificate");
 
-  text =
-    text.replace(
-      /\bcommunity\s+certificate\b/gi,
-      "Community / Caste Certificate"
-    );
+  text = text.replace(
+    /\bcommunity\s+certificate\b/gi,
+    "Community / Caste Certificate",
+  );
 
-  text =
-    text.replace(
-      /\bincome\s+certificate\b/gi,
-      "Income Certificate"
-    );
+  text = text.replace(/\bincome\s+certificate\b/gi, "Income Certificate");
 
-  text =
-    text.replace(
-      /\bnon[-\s]?creamy\s+layer\b/gi,
-      "Non-Creamy Layer Certificate"
-    );
+  text = text.replace(
+    /\bnon[-\s]?creamy\s+layer\b/gi,
+    "Non-Creamy Layer Certificate",
+  );
 
-  text =
-    text.replace(
-      /\bews\s+certificate\b/gi,
-      "EWS Certificate"
-    );
+  text = text.replace(/\bews\s+certificate\b/gi, "EWS Certificate");
 
-  text =
-    text.replace(
-      /\bdisability\s+certificate\b/gi,
-      "Disability / PwBD Certificate"
-    );
+  text = text.replace(
+    /\bdisability\s+certificate\b/gi,
+    "Disability / PwBD Certificate",
+  );
 
-  text =
-    text.replace(
-      /\bpwd\s+certificate\b/gi,
-      "Disability / PwBD Certificate"
-    );
+  text = text.replace(
+    /\bpwd\s+certificate\b/gi,
+    "Disability / PwBD Certificate",
+  );
 
-  text =
-    text.replace(
-      /\bmedical\s+certificate\b/gi,
-      "Medical Certificate"
-    );
+  text = text.replace(/\bmedical\s+certificate\b/gi, "Medical Certificate");
 
-  text =
-    text.replace(
-      /\bexperience\s+certificate\b/gi,
-      "Experience Certificate"
-    );
+  text = text.replace(
+    /\bexperience\s+certificate\b/gi,
+    "Experience Certificate",
+  );
 
-  text =
-    text.replace(
-      /\bresidence\s+certificate\b/gi,
-      "Residence Certificate"
-    );
+  text = text.replace(/\bresidence\s+certificate\b/gi, "Residence Certificate");
 
-  text =
-    text.replace(
-      /\bnativity\s+certificate\b/gi,
-      "Nativity Certificate"
-    );
+  text = text.replace(/\bnativity\s+certificate\b/gi, "Nativity Certificate");
 
-  text =
-    text.replace(
-      /\bdomicile\s+certificate\b/gi,
-      "Domicile Certificate"
-    );
+  text = text.replace(/\bdomicile\s+certificate\b/gi, "Domicile Certificate");
 
-  text =
-    text.replace(
-      /\bstudy\s+certificate\b/gi,
-      "Study Certificate"
-    );
+  text = text.replace(/\bstudy\s+certificate\b/gi, "Study Certificate");
 
-  text =
-    text.replace(
-      /\bbonafide\s+certificate\b/gi,
-      "Bonafide Certificate"
-    );
+  text = text.replace(/\bbonafide\s+certificate\b/gi, "Bonafide Certificate");
 
-  text =
-    text.replace(
-      /\btransfer\s+certificate\b/gi,
-      "Transfer Certificate"
-    );
+  text = text.replace(/\btransfer\s+certificate\b/gi, "Transfer Certificate");
 
-  text =
-    text.replace(
-      /\bno\s+objection\s+certificate\b/gi,
-      "No Objection Certificate (NOC)"
-    );
+  text = text.replace(
+    /\bno\s+objection\s+certificate\b/gi,
+    "No Objection Certificate (NOC)",
+  );
 
-  text =
-    text.replace(
-      /\bn\.?o\.?c\.?\b/gi,
-      "NOC"
-    );
+  text = text.replace(/\bn\.?o\.?c\.?\b/gi, "NOC");
 
-  text =
-    text.replace(
-      /\bphoto\s+identity\s+card\b/gi,
-      "Photo Identity Proof"
-    );
+  text = text.replace(/\bphoto\s+identity\s+card\b/gi, "Photo Identity Proof");
 
   /*
     Remove unnecessary procedural wording.
   */
 
-  text =
-    text.replace(
-      /\b(original|self[-\s]?attested|attested|duly signed|duly filled|photocopy|photocopies|xerox)\b/gi,
-      ""
-    );
+  text = text.replace(
+    /\b(original|self[-\s]?attested|attested|duly signed|duly filled|photocopy|photocopies|xerox)\b/gi,
+    "",
+  );
 
-  text =
-    text.replace(
-      /\s{2,}/g,
-      " "
-    )
-    .trim();
+  text = text.replace(/\s{2,}/g, " ").trim();
 
   /*
     Don't return giant paragraphs.
   */
 
-  if (
-    text.length >
-    220
-  ) {
+  if (text.length > 220) {
     return null;
   }
 
@@ -920,7 +511,7 @@ function normalizeDocumentName(
 
   if (
     !/certificate|memo|aadhaar|aadhar|pan|identity|marksheet|mark sheet|degree|diploma|income|caste|community|ews|disability|pwd|medical|experience|residence|nativity|domicile|study|bonafide|transfer|noc|passport|voter|driving/i.test(
-      text
+      text,
     )
   ) {
     return null;
@@ -933,9 +524,7 @@ function normalizeDocumentName(
    EXACT DOCUMENT EXTRACTION
 ============================================================ */
 
-function extractRequiredDocuments(
-  text
-) {
+function extractRequiredDocuments(text) {
   const sections = [];
 
   /*
@@ -943,37 +532,34 @@ function extractRequiredDocuments(
     explicit document verification sections.
   */
 
-  const verification =
-    findSection(
-      text,
-      [
-        /DOCUMENTS?\s+(?:TO\s+BE\s+)?(?:PRODUCED|SUBMITTED|UPLOADED)/i,
+  const verification = findSection(
+    text,
+    [
+      /DOCUMENTS?\s+(?:TO\s+BE\s+)?(?:PRODUCED|SUBMITTED|UPLOADED)/i,
 
-        /DOCUMENT\s+VERIFICATION/i,
+      /DOCUMENT\s+VERIFICATION/i,
 
-        /VERIFICATION\s+OF\s+DOCUMENTS/i,
+      /VERIFICATION\s+OF\s+DOCUMENTS/i,
 
-        /VERIFICATION\s+OF\s+CERTIFICATES/i,
+      /VERIFICATION\s+OF\s+CERTIFICATES/i,
 
-        /CERTIFICATE\s+VERIFICATION/i,
+      /CERTIFICATE\s+VERIFICATION/i,
 
-        /SCRUTINY\s+OF\s+DOCUMENTS/i,
+      /SCRUTINY\s+OF\s+DOCUMENTS/i,
 
-        /CERTIFICATES?\s+TO\s+BE\s+PRODUCED/i,
-      ],
-      [
-        /MEDICAL\s+EXAMINATION/i,
-        /APPOINTMENT/i,
-        /JOINING/i,
-        /IMPORTANT\s+INSTRUCTIONS/i,
-        /ANNEXURE/i,
-      ]
-    );
+      /CERTIFICATES?\s+TO\s+BE\s+PRODUCED/i,
+    ],
+    [
+      /MEDICAL\s+EXAMINATION/i,
+      /APPOINTMENT/i,
+      /JOINING/i,
+      /IMPORTANT\s+INSTRUCTIONS/i,
+      /ANNEXURE/i,
+    ],
+  );
 
   if (verification) {
-    sections.push(
-      verification
-    );
+    sections.push(verification);
   }
 
   /*
@@ -981,28 +567,25 @@ function extractRequiredDocuments(
     explicit application upload section.
   */
 
-  const uploadSection =
-    findSection(
-      text,
-      [
-        /DOCUMENTS?\s+(?:REQUIRED|TO\s+BE\s+UPLOADED)/i,
+  const uploadSection = findSection(
+    text,
+    [
+      /DOCUMENTS?\s+(?:REQUIRED|TO\s+BE\s+UPLOADED)/i,
 
-        /CERTIFICATES?\s+(?:REQUIRED|TO\s+BE\s+UPLOADED)/i,
+      /CERTIFICATES?\s+(?:REQUIRED|TO\s+BE\s+UPLOADED)/i,
 
-        /UPLOAD\s+THE\s+FOLLOWING/i,
-      ],
-      [
-        /SELECTION\s+PROCESS/i,
-        /EXAMINATION\s+PATTERN/i,
-        /IMPORTANT\s+INSTRUCTIONS/i,
-        /ANNEXURE/i,
-      ]
-    );
+      /UPLOAD\s+THE\s+FOLLOWING/i,
+    ],
+    [
+      /SELECTION\s+PROCESS/i,
+      /EXAMINATION\s+PATTERN/i,
+      /IMPORTANT\s+INSTRUCTIONS/i,
+      /ANNEXURE/i,
+    ],
+  );
 
   if (uploadSection) {
-    sections.push(
-      uploadSection
-    );
+    sections.push(uploadSection);
   }
 
   /*
@@ -1010,27 +593,20 @@ function extractRequiredDocuments(
     Only the document-relevant part of HOW TO APPLY.
   */
 
-  const howToApply =
-    findSection(
-      text,
-      [
-        /HOW\s+TO\s+APPLY/i,
-
-        /APPLICATION\s+PROCEDURE/i,
-      ],
-      [
-        /SELECTION\s+PROCESS/i,
-        /EXAMINATION\s+PATTERN/i,
-        /APPLICATION\s+FEE/i,
-        /FEE\s+DETAILS/i,
-        /IMPORTANT\s+INSTRUCTIONS/i,
-      ]
-    );
+  const howToApply = findSection(
+    text,
+    [/HOW\s+TO\s+APPLY/i, /APPLICATION\s+PROCEDURE/i],
+    [
+      /SELECTION\s+PROCESS/i,
+      /EXAMINATION\s+PATTERN/i,
+      /APPLICATION\s+FEE/i,
+      /FEE\s+DETAILS/i,
+      /IMPORTANT\s+INSTRUCTIONS/i,
+    ],
+  );
 
   if (howToApply) {
-    sections.push(
-      howToApply
-    );
+    sections.push(howToApply);
   }
 
   /*
@@ -1038,35 +614,21 @@ function extractRequiredDocuments(
     That was the old problem.
   */
 
-  if (
-    sections.length ===
-    0
-  ) {
+  if (sections.length === 0) {
     return [];
   }
 
-  const documentCandidates =
-    [];
+  const documentCandidates = [];
 
-  for (
-    const sectionText of sections
-  ) {
-    const sectionLines =
-      lines(
-        sectionText
-      );
+  for (const sectionText of sections) {
+    const sectionLines = lines(sectionText);
 
-    for (
-      const line of sectionLines
-    ) {
+    for (const line of sectionLines) {
       /*
         Ignore long procedural paragraphs.
       */
 
-      if (
-        line.length >
-        350
-      ) {
+      if (line.length > 350) {
         continue;
       }
 
@@ -1077,21 +639,16 @@ function extractRequiredDocuments(
 
       if (
         !/certificate|memo|marksheet|mark sheet|aadhaar|aadhar|pan|identity|degree|diploma|income|caste|community|ews|disability|pwd|medical|experience|residence|nativity|domicile|study|bonafide|transfer|n\.?o\.?c|passport|voter|driving/i.test(
-          line
+          line,
         )
       ) {
         continue;
       }
 
-      const normalized =
-        normalizeDocumentName(
-          line
-        );
+      const normalized = normalizeDocumentName(line);
 
       if (normalized) {
-        documentCandidates.push(
-          normalized
-        );
+        documentCandidates.push(normalized);
       }
     }
   }
@@ -1100,18 +657,14 @@ function extractRequiredDocuments(
     De-duplicate and remove overly broad items.
   */
 
-  let documents =
-    unique(
-      documentCandidates
-    );
+  let documents = unique(documentCandidates);
 
-  documents =
-    documents.filter(
-      (document) =>
-        !/documents required|following documents|all certificates|relevant documents|supporting documents|necessary documents/i.test(
-          document
-        )
-    );
+  documents = documents.filter(
+    (document) =>
+      !/documents required|following documents|all certificates|relevant documents|supporting documents|necessary documents/i.test(
+        document,
+      ),
+  );
 
   /*
     If one line contains several documents,
@@ -1121,72 +674,47 @@ function extractRequiredDocuments(
 
   const expanded = [];
 
-  for (
-    const document of documents
-  ) {
-    const pieces =
-      document.split(
-        /[;,|]/
-      );
+  for (const document of documents) {
+    const pieces = document.split(/[;,|]/);
 
-    if (
-      pieces.length >
-      1
-    ) {
-      for (
-        const piece of pieces
-      ) {
-        const normalized =
-          normalizeDocumentName(
-            piece
-          );
+    if (pieces.length > 1) {
+      for (const piece of pieces) {
+        const normalized = normalizeDocumentName(piece);
 
         if (normalized) {
-          expanded.push(
-            normalized
-          );
+          expanded.push(normalized);
         }
       }
     } else {
-      expanded.push(
-        document
-      );
+      expanded.push(document);
     }
   }
 
-  return unique(
-    expanded
-  ).slice(
-    0,
-    15
-  );
+  return unique(expanded).slice(0, 15);
 }
 
 /* ============================================================
    QUALIFICATION
 ============================================================ */
 
-function extractQualification(
-  text
-) {
-  const section =
-    findSection(
-      text,
-      [
-        /EDUCATIONAL\s+QUALIFICATIONS?/i,
+function extractQualification(text) {
+  const section = findSection(
+    text,
+    [
+      /EDUCATIONAL\s+QUALIFICATIONS?/i,
 
-        /ESSENTIAL\s+QUALIFICATIONS?/i,
+      /ESSENTIAL\s+QUALIFICATIONS?/i,
 
-        /MINIMUM\s+EDUCATIONAL\s+QUALIFICATION/i,
-      ],
-      [
-        /AGE\s+LIMIT/i,
-        /RESERVATION/i,
-        /HOW\s+TO\s+APPLY/i,
-        /APPLICATION\s+FEE/i,
-        /SELECTION\s+PROCESS/i,
-      ]
-    );
+      /MINIMUM\s+EDUCATIONAL\s+QUALIFICATION/i,
+    ],
+    [
+      /AGE\s+LIMIT/i,
+      /RESERVATION/i,
+      /HOW\s+TO\s+APPLY/i,
+      /APPLICATION\s+FEE/i,
+      /SELECTION\s+PROCESS/i,
+    ],
+  );
 
   if (!section) {
     return [];
@@ -1194,153 +722,88 @@ function extractQualification(
 
   return unique(
     lines(section)
-      .filter(
-        (line) =>
-          /degree|diploma|qualification|graduate|post graduate|bachelor|master|engineering|technology|experience|recognized|university|equivalent/i.test(
-            line
-          )
+      .filter((line) =>
+        /degree|diploma|qualification|graduate|post graduate|bachelor|master|engineering|technology|experience|recognized|university|equivalent/i.test(
+          line,
+        ),
       )
-      .filter(
-        (line) =>
-          line.length <= 450
-      )
-  ).slice(
-    0,
-    10
-  );
+      .filter((line) => line.length <= 450),
+  ).slice(0, 10);
 }
 
 /* ============================================================
    AGE
 ============================================================ */
 
-function extractAge(
-  text
-) {
-  const section =
-    findSection(
-      text,
-      [
-        /AGE\s+LIMIT/i,
-
-        /AGE\s+REQUIREMENT/i,
-
-        /AGE\s*:/i,
-      ],
-      [
-        /EDUCATIONAL\s+QUALIFICATION/i,
-        /RESERVATION/i,
-        /HOW\s+TO\s+APPLY/i,
-        /APPLICATION\s+FEE/i,
-      ]
-    );
+function extractAge(text) {
+  const section = findSection(
+    text,
+    [/AGE\s+LIMIT/i, /AGE\s+REQUIREMENT/i, /AGE\s*:/i],
+    [
+      /EDUCATIONAL\s+QUALIFICATION/i,
+      /RESERVATION/i,
+      /HOW\s+TO\s+APPLY/i,
+      /APPLICATION\s+FEE/i,
+    ],
+  );
 
   if (!section) {
     return [];
   }
 
   return unique(
-    lines(section)
-      .filter(
-        (line) =>
-          /age|years|born|relaxation|maximum|minimum/i.test(
-            line
-          )
-      )
-  ).slice(
-    0,
-    8
-  );
+    lines(section).filter((line) =>
+      /age|years|born|relaxation|maximum|minimum/i.test(line),
+    ),
+  ).slice(0, 8);
 }
 
 /* ============================================================
    GOVERNMENT FEE
 ============================================================ */
 
-function extractGovernmentFee(
-  text
-) {
-  const section =
-    findSection(
-      text,
-      [
-        /APPLICATION\s+FEE/i,
+function extractGovernmentFee(text) {
+  const section = findSection(
+    text,
+    [
+      /APPLICATION\s+FEE/i,
 
-        /FEE\s+DETAILS/i,
+      /FEE\s+DETAILS/i,
 
-        /FEE\s+STRUCTURE/i,
+      /FEE\s+STRUCTURE/i,
 
-        /EXAMINATION\s+FEE/i,
-      ],
-      [
-        /SELECTION\s+PROCESS/i,
-        /HOW\s+TO\s+APPLY/i,
-        /IMPORTANT\s+INSTRUCTIONS/i,
-      ]
-    );
+      /EXAMINATION\s+FEE/i,
+    ],
+    [/SELECTION\s+PROCESS/i, /HOW\s+TO\s+APPLY/i, /IMPORTANT\s+INSTRUCTIONS/i],
+  );
 
   const source =
-    section ||
-    text.match(
-      /application\s+fee[\s\S]{0,800}/i
-    )?.[0] ||
-    "";
+    section || text.match(/application\s+fee[\s\S]{0,800}/i)?.[0] || "";
 
   const result = [];
 
-  for (
-    const line of lines(
-      source
-    )
-  ) {
-    if (
-      !/₹|rs\.?|rupees|fee|exempt|payment/i.test(
-        line
-      )
-    ) {
+  for (const line of lines(source)) {
+    if (!/₹|rs\.?|rupees|fee|exempt|payment/i.test(line)) {
       continue;
     }
 
-    result.push(
-      line
-        .slice(
-          0,
-          300
-        )
-    );
+    result.push(line.slice(0, 300));
   }
 
-  return unique(
-    result
-  ).slice(
-    0,
-    8
-  );
+  return unique(result).slice(0, 8);
 }
 
-function extractGovernmentFeeAmount(
-  feeDetails
-) {
-  if (
-    !Array.isArray(
-      feeDetails
-    )
-  ) {
+function extractGovernmentFeeAmount(feeDetails) {
+  if (!Array.isArray(feeDetails)) {
     return 0;
   }
 
-  for (
-    const line of feeDetails
-  ) {
-    const matches =
-      String(line).match(
-        /(?:₹|rs\.?|rupees)\s*([0-9,]+(?:\.[0-9]+)?)/gi
-      );
+  for (const line of feeDetails) {
+    const matches = String(line).match(
+      /(?:₹|rs\.?|rupees)\s*([0-9,]+(?:\.[0-9]+)?)/gi,
+    );
 
-    if (
-      matches &&
-      matches.length
-    ) {
+    if (matches && matches.length) {
       /*
         Do not assume which category applies.
         If multiple category fees exist, keep
@@ -1348,22 +811,11 @@ function extractGovernmentFeeAmount(
         verify the applicable category.
       */
 
-      if (
-        matches.length ===
-        1
-      ) {
-        const number =
-          matches[0].match(
-            /([0-9,]+(?:\.[0-9]+)?)/
-          );
+      if (matches.length === 1) {
+        const number = matches[0].match(/([0-9,]+(?:\.[0-9]+)?)/);
 
         if (number) {
-          return Number(
-            number[1].replace(
-              /,/g,
-              ""
-            )
-          );
+          return Number(number[1].replace(/,/g, ""));
         }
       }
     }
@@ -1376,9 +828,7 @@ function extractGovernmentFeeAmount(
    NOTIFICATION NUMBER
 ============================================================ */
 
-function extractNotificationNumber(
-  text
-) {
+function extractNotificationNumber(text) {
   const patterns = [
     /NOTIFICATION\s*(?:NO\.?|NUMBER)?\s*[:./-]?\s*([A-Z0-9./_-]+\/20\d{2})/i,
 
@@ -1387,13 +837,8 @@ function extractNotificationNumber(
     /ADVT\.?\s*(?:NO\.?|NUMBER)?\s*[:./-]?\s*([A-Z0-9./_-]+\/20\d{2})/i,
   ];
 
-  for (
-    const pattern of patterns
-  ) {
-    const match =
-      text.match(
-        pattern
-      );
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
 
     if (match) {
       return match[1];
@@ -1407,49 +852,26 @@ function extractNotificationNumber(
    TITLE
 ============================================================ */
 
-function extractTitle(
-  text,
-  fallback
-) {
-  const first =
-    lines(
-      text.slice(
-        0,
-        6000
-      )
-    );
+function extractTitle(text, fallback) {
+  const first = lines(text.slice(0, 6000));
 
-  const candidates =
-    first.filter(
-      (line) =>
-        /GENERAL RECRUITMENT|DIRECT RECRUITMENT|RECRUITMENT FOR THE POST|EXAMINATION|SELECTION POST|POST OF/i.test(
-          line
-        )
-    );
+  const candidates = first.filter((line) =>
+    /GENERAL RECRUITMENT|DIRECT RECRUITMENT|RECRUITMENT FOR THE POST|EXAMINATION|SELECTION POST|POST OF/i.test(
+      line,
+    ),
+  );
 
-  return (
-    candidates[0] ||
-    fallback ||
-    "Government Job Notification"
-  )
-    .replace(
-      /\s+/g,
-      " "
-    )
+  return (candidates[0] || fallback || "Government Job Notification")
+    .replace(/\s+/g, " ")
     .trim()
-    .slice(
-      0,
-      300
-    );
+    .slice(0, 300);
 }
 
 /* ============================================================
    VACANCIES
 ============================================================ */
 
-function extractVacancies(
-  text
-) {
+function extractVacancies(text) {
   const patterns = [
     /(?:total\s+number\s+of\s+)?vacancies?\s*(?:[:=-])\s*([0-9,]+)/i,
 
@@ -1458,13 +880,8 @@ function extractVacancies(
     /([0-9,]+)\s+vacancies?\b/i,
   ];
 
-  for (
-    const pattern of patterns
-  ) {
-    const match =
-      text.match(
-        pattern
-      );
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
 
     if (match) {
       return match[1];
@@ -1478,9 +895,7 @@ function extractVacancies(
    EXAM DATE
 ============================================================ */
 
-function extractExamDate(
-  text
-) {
+function extractExamDate(text) {
   const patterns = [
     /tentative\s+(?:schedule|date)\s+of\s+(?:the\s+)?examination[^.\n]{0,180}/i,
 
@@ -1489,25 +904,11 @@ function extractExamDate(
     /examination\s+date[^.\n]{0,180}/i,
   ];
 
-  for (
-    const pattern of patterns
-  ) {
-    const match =
-      text.match(
-        pattern
-      );
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
 
     if (match) {
-      return match[0]
-        .replace(
-          /\s+/g,
-          " "
-        )
-        .trim()
-        .slice(
-          0,
-          250
-        );
+      return match[0].replace(/\s+/g, " ").trim().slice(0, 250);
     }
   }
 
@@ -1518,24 +919,17 @@ function extractExamDate(
    APPLICATION REQUIREMENTS
 ============================================================ */
 
-function extractApplicationRequirements(
-  text
-) {
-  const section =
-    findSection(
-      text,
-      [
-        /HOW\s+TO\s+APPLY/i,
-
-        /APPLICATION\s+PROCEDURE/i,
-      ],
-      [
-        /SELECTION\s+PROCESS/i,
-        /EXAMINATION\s+PATTERN/i,
-        /APPLICATION\s+FEE/i,
-        /IMPORTANT\s+INSTRUCTIONS/i,
-      ]
-    );
+function extractApplicationRequirements(text) {
+  const section = findSection(
+    text,
+    [/HOW\s+TO\s+APPLY/i, /APPLICATION\s+PROCEDURE/i],
+    [
+      /SELECTION\s+PROCESS/i,
+      /EXAMINATION\s+PATTERN/i,
+      /APPLICATION\s+FEE/i,
+      /IMPORTANT\s+INSTRUCTIONS/i,
+    ],
+  );
 
   if (!section) {
     return [];
@@ -1543,187 +937,102 @@ function extractApplicationRequirements(
 
   return unique(
     lines(section)
-      .filter(
-        (line) =>
-          /OTR|registration|application|login|OTP|upload|photo|signature|submit|payment/i.test(
-            line
-          )
+      .filter((line) =>
+        /OTR|registration|application|login|OTP|upload|photo|signature|submit|payment/i.test(
+          line,
+        ),
       )
-      .filter(
-        (line) =>
-          line.length <= 350
-      )
-  ).slice(
-    0,
-    8
-  );
+      .filter((line) => line.length <= 350),
+  ).slice(0, 8);
 }
 
 /* ============================================================
    NOTIFICATION PARSER
 ============================================================ */
 
-function parseNotification(
-  source,
-  pdf
-) {
-  const text =
-    cleanPdfText(
-      pdf.text
-    );
+function parseNotification(source, pdf) {
+  const text = cleanPdfText(pdf.text);
 
-  const dates =
-    extractApplicationDates(
-      text
-    );
+  const dates = extractApplicationDates(text);
 
-  const notificationNumber =
-    extractNotificationNumber(
-      text
-    );
+  const notificationNumber = extractNotificationNumber(text);
 
-  const title =
-    extractTitle(
-      text,
-      source.title
-    );
+  const title = extractTitle(text, source.title);
 
-  const qualification =
-    extractQualification(
-      text
-    );
+  const qualification = extractQualification(text);
 
-  const age =
-    extractAge(
-      text
-    );
+  const age = extractAge(text);
 
-  const feeDetails =
-    extractGovernmentFee(
-      text
-    );
+  const feeDetails = extractGovernmentFee(text);
 
-  const governmentFee =
-    extractGovernmentFeeAmount(
-      feeDetails
-    );
+  const governmentFee = extractGovernmentFeeAmount(feeDetails);
 
-  const documents =
-    extractRequiredDocuments(
-      text
-    );
+  const documents = extractRequiredDocuments(text);
 
-  const applicationRequirements =
-    extractApplicationRequirements(
-      text
-    );
+  const applicationRequirements = extractApplicationRequirements(text);
 
-  const endDate =
-    dates.end;
+  const endDate = dates.end;
 
-  const status =
-    endDate
-      ? isOpen(endDate)
-        ? "open"
-        : "closed"
-      : "check";
+  const status = endDate ? (isOpen(endDate) ? "open" : "closed") : "check";
 
   return {
-    id:
-      `${source.organization}-${notificationNumber || title}-${source.url}`
-        .replace(
-          /[^a-z0-9]+/gi,
-          "-"
-        )
-        .toLowerCase(),
+    id: `${source.organization}-${notificationNumber || title}-${source.url}`
+      .replace(/[^a-z0-9]+/gi, "-")
+      .toLowerCase(),
 
-    type:
-      "job",
+    type: "job",
 
-    region:
-      source.region ||
-      "India",
+    region: source.region || "India",
 
-    organization:
-      source.organization,
+    organization: source.organization,
 
     title,
 
-    notification_number:
-      notificationNumber,
+    notification_number: notificationNumber,
 
-    application_start:
-      dates.start,
+    application_start: dates.start,
 
-    application_start_display:
-      formatDate(
-        dates.start
-      ),
+    application_start_display: formatDate(dates.start),
 
-    application_end:
-      dates.end,
+    application_end: dates.end,
 
-    application_end_display:
-      formatDate(
-        dates.end
-      ),
+    application_end_display: formatDate(dates.end),
 
     status,
 
-    days_remaining:
-      daysRemaining(
-        dates.end
-      ),
+    days_remaining: daysRemaining(dates.end),
 
-    vacancies:
-      extractVacancies(
-        text
-      ),
+    vacancies: extractVacancies(text),
 
-    examination:
-      extractExamDate(
-        text
-      ),
+    examination: extractExamDate(text),
 
     qualification,
 
-    age_requirements:
-      age,
+    age_requirements: age,
 
-    fee_details:
-      feeDetails,
+    fee_details: feeDetails,
 
-    government_fee:
-      governmentFee,
+    government_fee: governmentFee,
 
-    application_requirements:
-      applicationRequirements,
+    application_requirements: applicationRequirements,
 
     /*
       THIS IS THE ONLY FIELD USED FOR THE
       CUSTOMER'S REQUIRED DOCUMENT SECTION.
     */
-    required_documents:
-      documents,
+    required_documents: documents,
 
-    official_apply_url:
-      source.applyUrl ||
-      source.url,
+    official_apply_url: source.applyUrl || source.url,
 
-    official_notification_url:
-      source.url,
+    official_notification_url: source.url,
 
-    notification_pdf_url:
-      source.url,
+    notification_pdf_url: source.url,
 
-    source_url:
-      source.url,
+    source_url: source.url,
 
-    source:
-      `${source.organization} official notification`,
+    source: `${source.organization} official notification`,
 
-    source_pages:
-      pdf.pages,
+    source_pages: pdf.pages,
 
     /*
       Intentionally empty.
@@ -1731,8 +1040,7 @@ function parseNotification(
     */
     source_excerpt: [],
 
-    extracted_at:
-      new Date().toISOString(),
+    extracted_at: new Date().toISOString(),
   };
 }
 
@@ -1750,43 +1058,24 @@ async function discoverTGPSC() {
     homepage-only discovery.
   */
 
-  const pages = [
-    SOURCES.tgpscDirectRecruitment,
-    SOURCES.tgpscNotifications,
-  ];
+  const pages = [SOURCES.tgpscDirectRecruitment, SOURCES.tgpscNotifications];
 
-  for (
-    const page of pages
-  ) {
+  for (const page of pages) {
     try {
-      const html =
-        await fetchText(
-          page
-        );
+      const html = await fetchText(page);
 
-      const anchors =
-        extractAnchors(
-          html,
-          page
-        );
+      const anchors = extractAnchors(html, page);
 
-      for (
-        const anchor of anchors
-      ) {
-        if (
-          !isPdfUrl(
-            anchor.url
-          )
-        ) {
+      for (const anchor of anchors) {
+        if (!isPdfUrl(anchor.url)) {
           continue;
         }
 
-        const combined =
-          `${anchor.text} ${anchor.url}`;
+        const combined = `${anchor.text} ${anchor.url}`;
 
         if (
           !/notification|recruitment|direct recruitment|post|town planning|group/i.test(
-            combined
+            combined,
           )
         ) {
           continue;
@@ -1794,47 +1083,32 @@ async function discoverTGPSC() {
 
         if (
           /result|answer key|hall ticket|admit card|response sheet|marks|rank|corrigendum/i.test(
-            combined
+            combined,
           )
         ) {
           continue;
         }
 
         sources.push({
-          url:
-            anchor.url,
+          url: anchor.url,
 
-          title:
-            anchor.text ||
-            "TGPSC Government Job Notification",
+          title: anchor.text || "TGPSC Government Job Notification",
 
-          organization:
-            "Telangana Public Service Commission",
+          organization: "Telangana Public Service Commission",
 
-          region:
-            "Telangana",
+          region: "Telangana",
 
-          type:
-            "job",
+          type: "job",
 
-          applyUrl:
-            SOURCES.tgpsc,
+          applyUrl: SOURCES.tgpsc,
         });
       }
     } catch (error) {
-      console.warn(
-        "TGPSC page:",
-        error.message
-      );
+      console.warn("TGPSC page:", error.message);
     }
   }
 
-  return uniqueSources(
-    sources
-  ).slice(
-    0,
-    MAX_TGPSC_PDFS
-  );
+  return uniqueSources(sources).slice(0, MAX_TGPSC_PDFS);
 }
 
 /* ============================================================
@@ -1845,30 +1119,16 @@ async function discoverSSC() {
   const sources = [];
 
   try {
-    const html =
-      await fetchText(
-        SOURCES.sscNoticeBoard
-      );
+    const html = await fetchText(SOURCES.sscNoticeBoard);
 
-    const anchors =
-      extractAnchors(
-        html,
-        SOURCES.sscNoticeBoard
-      );
+    const anchors = extractAnchors(html, SOURCES.sscNoticeBoard);
 
-    for (
-      const anchor of anchors
-    ) {
-      if (
-        !isPdfUrl(
-          anchor.url
-        )
-      ) {
+    for (const anchor of anchors) {
+      if (!isPdfUrl(anchor.url)) {
         continue;
       }
 
-      const combined =
-        `${anchor.text} ${anchor.url}`;
+      const combined = `${anchor.text} ${anchor.url}`;
 
       /*
         Only recruitment/examination notices.
@@ -1876,7 +1136,7 @@ async function discoverSSC() {
 
       if (
         !/2026|examination|recruitment|selection post|advertisement|notice/i.test(
-          combined
+          combined,
         )
       ) {
         continue;
@@ -1888,103 +1148,59 @@ async function discoverSSC() {
 
       if (
         /result|answer key|admit card|hall ticket|response sheet|marks|rank|corrigendum|calendar|vacancy only/i.test(
-          combined
+          combined,
         )
       ) {
         continue;
       }
 
       sources.push({
-        url:
-          anchor.url,
+        url: anchor.url,
 
-        title:
-          anchor.text ||
-          "SSC Government Job Notification",
+        title: anchor.text || "SSC Government Job Notification",
 
-        organization:
-          "Staff Selection Commission",
+        organization: "Staff Selection Commission",
 
-        region:
-          "India",
+        region: "India",
 
-        type:
-          "job",
+        type: "job",
 
-        applyUrl:
-          SOURCES.sscApply,
+        applyUrl: SOURCES.sscApply,
       });
     }
   } catch (error) {
-    console.warn(
-      "SSC page:",
-      error.message
-    );
+    console.warn("SSC page:", error.message);
   }
 
-  return uniqueSources(
-    sources
-  ).slice(
-    0,
-    MAX_SSC_PDFS
-  );
+  return uniqueSources(sources).slice(0, MAX_SSC_PDFS);
 }
 
-function uniqueSources(
-  sources
-) {
-  return [
-    ...new Map(
-      sources.map(
-        (source) => [
-          source.url,
-          source,
-        ]
-      )
-    ).values(),
-  ];
+function uniqueSources(sources) {
+  return [...new Map(sources.map((source) => [source.url, source])).values()];
 }
 
 /* ============================================================
    PARSE GOVERNMENT PDF SOURCES
 ============================================================ */
 
-async function parseSources(
-  sources
-) {
+async function parseSources(sources) {
   const results = [];
 
-  for (
-    const source of sources
-  ) {
+  for (const source of sources) {
     try {
-      const pdf =
-        await fetchPdfText(
-          source.url
-        );
+      const pdf = await fetchPdfText(source.url);
 
-      if (
-        !pdf.text ||
-        pdf.text.length <
-          200
-      ) {
+      if (!pdf.text || pdf.text.length < 200) {
         continue;
       }
 
-      const item =
-        parseNotification(
-          source,
-          pdf
-        );
+      const item = parseNotification(source, pdf);
 
       /*
         Do not show expired notifications.
       */
 
-      if (
-        item.status ===
-        "closed"
-      ) {
+      if (item.status === "closed") {
         continue;
       }
 
@@ -1995,39 +1211,25 @@ async function parseSources(
         explicitly provides current status.
       */
 
-      if (
-        !item.application_end
-      ) {
+      if (!item.application_end) {
         continue;
       }
 
-      results.push(
-        item
-      );
+      results.push(item);
     } catch (error) {
-      console.warn(
-        `PDF parse failed: ${source.url}`,
-        error.message
-      );
+      console.warn(`PDF parse failed: ${source.url}`, error.message);
     }
   }
 
-  return uniqueById(
-    results
-  );
+  return uniqueById(results);
 }
 
 /* ============================================================
    TELANGANA EPASS
 ============================================================ */
 
-function parseEPASS(
-  html
-) {
-  const text =
-    cleanHtml(
-      html
-    );
+function parseEPASS(html) {
+  const text = cleanHtml(html);
 
   /*
     Only use explicit document wording.
@@ -2035,107 +1237,74 @@ function parseEPASS(
     Aadhaar/certificate mention a requirement.
   */
 
-  const documentSection =
-    findSection(
-      text,
-      [
-        /documents?\s+required/i,
+  const documentSection = findSection(
+    text,
+    [
+      /documents?\s+required/i,
 
-        /required\s+documents?/i,
+      /required\s+documents?/i,
 
-        /certificates?\s+required/i,
-      ],
-      [
-        /instructions/i,
-        /faq/i,
-        /contact/i,
-      ]
-    );
+      /certificates?\s+required/i,
+    ],
+    [/instructions/i, /faq/i, /contact/i],
+  );
 
-  const requiredDocuments =
-    documentSection
-      ? extractRequiredDocuments(
-          documentSection
-        )
-      : [];
+  const requiredDocuments = documentSection
+    ? extractRequiredDocuments(documentSection)
+    : [];
 
   return {
-    id:
-      "telangana-epass-scholarship",
+    id: "telangana-epass-scholarship",
 
-    type:
-      "scholarship",
+    type: "scholarship",
 
-    region:
-      "Telangana",
+    region: "Telangana",
 
-    organization:
-      "Government of Telangana - ePASS",
+    organization: "Government of Telangana - ePASS",
 
-    title:
-      "Telangana ePASS Scholarship",
+    title: "Telangana ePASS Scholarship",
 
-    application_start:
-      null,
+    application_start: null,
 
-    application_start_display:
-      "See official portal",
+    application_start_display: "See official portal",
 
-    application_end:
-      null,
+    application_end: null,
 
-    application_end_display:
-      "See official portal",
+    application_end_display: "See official portal",
 
-    status:
-      "check",
+    status: "check",
 
-    days_remaining:
-      null,
+    days_remaining: null,
 
-    government_fee:
-      0,
+    government_fee: 0,
 
-    fee_details:
-      [
-        "No government application fee is shown by this feed unless the official scholarship source explicitly states one.",
-      ],
+    fee_details: [
+      "No government application fee is shown by this feed unless the official scholarship source explicitly states one.",
+    ],
 
-    qualification:
-      [],
+    qualification: [],
 
-    age_requirements:
-      [],
+    age_requirements: [],
 
-    application_requirements:
-      [],
+    application_requirements: [],
 
-    required_documents:
-      requiredDocuments,
+    required_documents: requiredDocuments,
 
-    official_apply_url:
-      SOURCES.epassFresh,
+    official_apply_url: SOURCES.epassFresh,
 
-    official_notification_url:
-      SOURCES.epass,
+    official_notification_url: SOURCES.epass,
 
-    notification_pdf_url:
-      null,
+    notification_pdf_url: null,
 
-    source_url:
-      SOURCES.epass,
+    source_url: SOURCES.epass,
 
-    source:
-      "Telangana ePASS official portal",
+    source: "Telangana ePASS official portal",
 
-    source_pages:
-      null,
+    source_pages: null,
 
-    source_excerpt:
-      [],
+    source_excerpt: [],
 
-    extracted_at:
-      new Date().toISOString(),
+    extracted_at: new Date().toISOString(),
   };
 }
 
@@ -2143,13 +1312,8 @@ function parseEPASS(
    NSP
 ============================================================ */
 
-function parseNSP(
-  html
-) {
-  const text =
-    cleanHtml(
-      html
-    );
+function parseNSP(html) {
+  const text = cleanHtml(html);
 
   const results = [];
 
@@ -2158,193 +1322,108 @@ function parseNSP(
     Do not invent document requirements.
   */
 
-  const blocks =
-    text.split(
-      /\n(?=[A-Z][^\n]{10,250}\nScheme Open)/i
+  const blocks = text.split(/\n(?=[A-Z][^\n]{10,250}\nScheme Open)/i);
+
+  for (const block of blocks) {
+    const cleaned = block.replace(/\s+/g, " ").trim();
+
+    if (cleaned.length < 40) {
+      continue;
+    }
+
+    const titleMatch = cleaned.match(
+      /^(.*?)(?:Scheme Open from|Scheme\s*:|Student Application Open)/i,
     );
 
-  for (
-    const block of blocks
-  ) {
-    const cleaned =
-      block
-        .replace(
-          /\s+/g,
-          " "
-        )
-        .trim();
-
-    if (
-      cleaned.length <
-      40
-    ) {
+    if (!titleMatch) {
       continue;
     }
 
-    const titleMatch =
-      cleaned.match(
-        /^(.*?)(?:Scheme Open from|Scheme\s*:|Student Application Open)/i
-      );
+    const title = titleMatch[1].replace(/^Image\s*/i, "").trim();
 
-    if (
-      !titleMatch
-    ) {
+    if (!title || title.length > 300) {
       continue;
     }
 
-    const title =
-      titleMatch[1]
-        .replace(
-          /^Image\s*/i,
-          ""
-        )
-        .trim();
+    const startMatch = cleaned.match(
+      /Scheme Open from\s*(?:\([^)]*\))?\s*:?\s*(\d{2}-\d{2}-\d{4})/i,
+    );
 
-    if (
-      !title ||
-      title.length >
-        300
-    ) {
-      continue;
-    }
+    const endMatch = cleaned.match(
+      /Student Application Open till\s*:?\s*(\d{2}-\d{2}-\d{4})/i,
+    );
 
-    const startMatch =
-      cleaned.match(
-        /Scheme Open from\s*(?:\([^)]*\))?\s*:?\s*(\d{2}-\d{2}-\d{4})/i
-      );
+    const start = startMatch
+      ? parseDate(startMatch[1].replace(/-/g, "/"))
+      : null;
 
-    const endMatch =
-      cleaned.match(
-        /Student Application Open till\s*:?\s*(\d{2}-\d{2}-\d{4})/i
-      );
+    const end = endMatch ? parseDate(endMatch[1].replace(/-/g, "/")) : null;
 
-    const start =
-      startMatch
-        ? parseDate(
-            startMatch[1].replace(
-              /-/g,
-              "/"
-            )
-          )
-        : null;
-
-    const end =
-      endMatch
-        ? parseDate(
-            endMatch[1].replace(
-              /-/g,
-              "/"
-            )
-          )
-        : null;
-
-    if (
-      end &&
-      !isOpen(end)
-    ) {
+    if (end && !isOpen(end)) {
       continue;
     }
 
     results.push({
-      id:
-        `nsp-${title}`
-          .replace(
-            /[^a-z0-9]+/gi,
-            "-"
-          )
-          .toLowerCase(),
+      id: `nsp-${title}`.replace(/[^a-z0-9]+/gi, "-").toLowerCase(),
 
-      type:
-        "scholarship",
+      type: "scholarship",
 
-      region:
-        "India",
+      region: "India",
 
-      organization:
-        "National Scholarship Portal",
+      organization: "National Scholarship Portal",
 
       title,
 
-      application_start:
-        start,
+      application_start: start,
 
-      application_start_display:
-        formatDate(
-          start
-        ),
+      application_start_display: formatDate(start),
 
-      application_end:
-        end,
+      application_end: end,
 
-      application_end_display:
-        formatDate(
-          end
-        ),
+      application_end_display: formatDate(end),
 
-      status:
-        end
-          ? "open"
-          : "check",
+      status: end ? "open" : "check",
 
-      days_remaining:
-        daysRemaining(
-          end
-        ),
+      days_remaining: daysRemaining(end),
 
-      government_fee:
-        0,
+      government_fee: 0,
 
-      fee_details:
-        [
-          "Government fee is not assumed. Check the individual scholarship scheme if a fee is applicable.",
-        ],
+      fee_details: [
+        "Government fee is not assumed. Check the individual scholarship scheme if a fee is applicable.",
+      ],
 
-      qualification:
-        [],
+      qualification: [],
 
-      age_requirements:
-        [],
+      age_requirements: [],
 
-      application_requirements:
-        [],
+      application_requirements: [],
 
       /*
         No fake/general document list.
         The individual scholarship scheme
         must explicitly provide the documents.
       */
-      required_documents:
-        [],
+      required_documents: [],
 
-      official_apply_url:
-        SOURCES.nsp,
+      official_apply_url: SOURCES.nsp,
 
-      official_notification_url:
-        SOURCES.nsp,
+      official_notification_url: SOURCES.nsp,
 
-      notification_pdf_url:
-        null,
+      notification_pdf_url: null,
 
-      source_url:
-        SOURCES.nsp,
+      source_url: SOURCES.nsp,
 
-      source:
-        "National Scholarship Portal",
+      source: "National Scholarship Portal",
 
-      source_pages:
-        null,
+      source_pages: null,
 
-      source_excerpt:
-        [],
+      source_excerpt: [],
 
-      extracted_at:
-        new Date().toISOString(),
+      extracted_at: new Date().toISOString(),
     });
   }
 
-  return uniqueById(
-    results
-  );
+  return uniqueById(results);
 }
 
 /* ============================================================
@@ -2362,23 +1441,13 @@ async function buildFeed() {
   ---------------------------------------------------------- */
 
   try {
-    const sources =
-      await discoverTGPSC();
+    const sources = await discoverTGPSC();
 
-    jobs.push(
-      ...await parseSources(
-        sources
-      )
-    );
+    jobs.push(...(await parseSources(sources)));
   } catch (error) {
-    console.error(
-      "TGPSC:",
-      error.message
-    );
+    console.error("TGPSC:", error.message);
 
-    warnings.push(
-      "TGPSC data could not be refreshed."
-    );
+    warnings.push("TGPSC data could not be refreshed.");
   }
 
   /* ----------------------------------------------------------
@@ -2386,23 +1455,13 @@ async function buildFeed() {
   ---------------------------------------------------------- */
 
   try {
-    const sources =
-      await discoverSSC();
+    const sources = await discoverSSC();
 
-    jobs.push(
-      ...await parseSources(
-        sources
-      )
-    );
+    jobs.push(...(await parseSources(sources)));
   } catch (error) {
-    console.error(
-      "SSC:",
-      error.message
-    );
+    console.error("SSC:", error.message);
 
-    warnings.push(
-      "SSC data could not be refreshed."
-    );
+    warnings.push("SSC data could not be refreshed.");
   }
 
   /* ----------------------------------------------------------
@@ -2410,28 +1469,15 @@ async function buildFeed() {
   ---------------------------------------------------------- */
 
   try {
-    const html =
-      await fetchText(
-        SOURCES.epass
-      );
+    const html = await fetchText(SOURCES.epass);
 
-    const item =
-      parseEPASS(
-        html
-      );
+    const item = parseEPASS(html);
 
-    scholarships.push(
-      item
-    );
+    scholarships.push(item);
   } catch (error) {
-    console.error(
-      "ePASS:",
-      error.message
-    );
+    console.error("ePASS:", error.message);
 
-    warnings.push(
-      "Telangana ePASS data could not be refreshed."
-    );
+    warnings.push("Telangana ePASS data could not be refreshed.");
   }
 
   /* ----------------------------------------------------------
@@ -2439,85 +1485,47 @@ async function buildFeed() {
   ---------------------------------------------------------- */
 
   try {
-    const html =
-      await fetchText(
-        SOURCES.nsp
-      );
+    const html = await fetchText(SOURCES.nsp);
 
-    scholarships.push(
-      ...parseNSP(
-        html
-      )
-    );
+    scholarships.push(...parseNSP(html));
   } catch (error) {
-    console.error(
-      "NSP:",
-      error.message
-    );
+    console.error("NSP:", error.message);
 
-    warnings.push(
-      "NSP data could not be refreshed."
-    );
+    warnings.push("NSP data could not be refreshed.");
   }
 
   /* ----------------------------------------------------------
      REMOVE CLOSED / DUPLICATES
   ---------------------------------------------------------- */
 
-  jobs =
-    uniqueById(
-      jobs
-    ).filter(
-      (item) =>
-        item.status !==
-        "closed"
-    );
+  jobs = uniqueById(jobs).filter((item) => item.status !== "closed");
 
-  scholarships =
-    uniqueById(
-      scholarships
-    ).filter(
-      (item) =>
-        item.status !==
-        "closed"
-    );
+  scholarships = uniqueById(scholarships).filter(
+    (item) => item.status !== "closed",
+  );
 
   /* ----------------------------------------------------------
      SORT BY LAST DATE
   ---------------------------------------------------------- */
 
-  const sortByEndDate =
-    (a, b) => {
-      const aDate =
-        a.application_end ||
-        "9999-12-31";
+  const sortByEndDate = (a, b) => {
+    const aDate = a.application_end || "9999-12-31";
 
-      const bDate =
-        b.application_end ||
-        "9999-12-31";
+    const bDate = b.application_end || "9999-12-31";
 
-      return aDate.localeCompare(
-        bDate
-      );
-    };
+    return aDate.localeCompare(bDate);
+  };
 
-  jobs.sort(
-    sortByEndDate
-  );
+  jobs.sort(sortByEndDate);
 
-  scholarships.sort(
-    sortByEndDate
-  );
+  scholarships.sort(sortByEndDate);
 
   return {
-    status:
-      "ok",
+    status: "ok",
 
-    updated_at:
-      new Date().toISOString(),
+    updated_at: new Date().toISOString(),
 
-    cache_ttl_minutes:
-      5,
+    cache_ttl_minutes: 5,
 
     warnings,
 
@@ -2526,17 +1534,13 @@ async function buildFeed() {
     scholarships,
 
     sources: {
-      tgpsc:
-        SOURCES.tgpscDirectRecruitment,
+      tgpsc: SOURCES.tgpscDirectRecruitment,
 
-      ssc:
-        SOURCES.sscNoticeBoard,
+      ssc: SOURCES.sscNoticeBoard,
 
-      epass:
-        SOURCES.epass,
+      epass: SOURCES.epass,
 
-      nsp:
-        SOURCES.nsp,
+      nsp: SOURCES.nsp,
     },
   };
 }
@@ -2545,116 +1549,79 @@ async function buildFeed() {
    API
 ============================================================ */
 
-router.get(
-  "/",
-  async (
-    req,
-    res
-  ) => {
-    try {
-      /*
+router.get("/", async (req, res) => {
+  try {
+    /*
         Cache for only 5 minutes.
       */
 
-      if (
-        cache.data &&
-        Date.now() <
-          cache.expiresAt
-      ) {
-        return res.json({
-          ...cache.data,
-
-          cached:
-            true,
-        });
-      }
-
-      const data =
-        await buildFeed();
-
-      cache = {
-        data,
-
-        expiresAt:
-          Date.now() +
-          CACHE_TTL,
-      };
-
+    if (cache.data && Date.now() < cache.expiresAt) {
       return res.json({
-        ...data,
+        ...cache.data,
 
-        cached:
-          false,
+        cached: true,
       });
-    } catch (error) {
-      console.error(
-        "Government opportunities:",
-        error
-      );
+    }
 
-      /*
+    const data = await (inFlight ??= buildFeed().finally(() => {
+      inFlight = null;
+    }));
+
+    cache = {
+      data,
+
+      expiresAt: Date.now() + CACHE_TTL,
+    };
+
+    return res.json({
+      ...data,
+
+      cached: false,
+    });
+  } catch (error) {
+    console.error("Government opportunities:", error);
+
+    /*
         If government sites temporarily fail,
         don't invent new data.
         Return last verified data if available.
       */
 
-      if (
-        cache.data
-      ) {
-        return res.json({
-          ...cache.data,
+    if (cache.data) {
+      return res.json({
+        ...cache.data,
 
-          cached:
-            true,
+        cached: true,
 
-          stale:
-            true,
+        stale: true,
 
-          warning:
-            "Official government sources are temporarily unavailable. Showing the last successfully verified data.",
-        });
-      }
-
-      return res
-        .status(502)
-        .json({
-          status:
-            "error",
-
-          message:
-            "Official government data is temporarily unavailable.",
-        });
+        warning:
+          "Official government sources are temporarily unavailable. Showing the last successfully verified data.",
+      });
     }
+
+    return res.status(502).json({
+      status: "error",
+
+      message: "Official government data is temporarily unavailable.",
+    });
   }
-);
+});
 
 /* ============================================================
    HEALTH
 ============================================================ */
 
-router.get(
-  "/health",
-  (
-    req,
-    res
-  ) => {
-    res.json({
-      status:
-        "ok",
+router.get("/health", (req, res) => {
+  res.json({
+    status: "ok",
 
-      cache_available:
-        Boolean(
-          cache.data
-        ),
+    cache_available: Boolean(cache.data),
 
-      cache_expires_at:
-        cache.expiresAt
-          ? new Date(
-              cache.expiresAt
-            ).toISOString()
-          : null,
-    });
-  }
-);
+    cache_expires_at: cache.expiresAt
+      ? new Date(cache.expiresAt).toISOString()
+      : null,
+  });
+});
 
 export default router;

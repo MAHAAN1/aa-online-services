@@ -1,665 +1,167 @@
-import dotenv from "dotenv";
-dotenv.config();
-
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
+import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import orders from "./routes/orders.js";
+import enquiries from "./routes/enquiries.js";
+import admin from "./routes/admin.js";
+import payments, { webhook } from "./routes/payments.js";
+import opportunities from "./routes/opportunities.js";
+import applications from "./routes/applications.js";
 
-import ordersRouter from "./routes/orders.js";
-import enquiriesRouter from "./routes/enquiries.js";
-import adminRouter from "./routes/admin.js";
-import paymentRouter from "./routes/payments.js";
-import opportunitiesRouter from "./routes/opportunities.js";
-import applicationsRouter from "./routes/applications.js";
-
-const app = express();
-
-const PORT =
-  Number(process.env.PORT) ||
-  5000;
-
-const NODE_ENV =
-  process.env.NODE_ENV ||
-  "development";
-
-const isProduction =
-  NODE_ENV ===
-  "production";
-
-app.disable(
-  "x-powered-by"
-);
-
-if (
-  process.env.TRUST_PROXY ===
-    "true" ||
-  isProduction
-) {
-  app.set(
-    "trust proxy",
-    1
+const local = ["http://localhost:5173", "http://127.0.0.1:5173"];
+function allowedOrigins(env) {
+  const list = (env.FRONTEND_URLS || env.FRONTEND_URL || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (env.NODE_ENV === "production" && !list.length)
+    throw new Error(
+      "Set FRONTEND_URLS to the HTTPS origins that serve the app.",
+    );
+  return new Set(
+    (list.length ? list : local).map((value) => {
+      const url = new URL(value);
+      if (
+        url.username ||
+        url.password ||
+        !/^https?:$/.test(url.protocol) ||
+        url.pathname !== "/" ||
+        url.hash ||
+        url.search ||
+        (env.NODE_ENV === "production" && url.protocol !== "https:")
+      )
+        throw new Error("FRONTEND_URLS contains an invalid origin.");
+      return url.origin;
+    }),
   );
 }
-
-/* ============================================================
-   CORS
-============================================================ */
-
-const developmentOrigins = [
-  "http://localhost:5173",
-  "http://127.0.0.1:5173",
-];
-
-const configuredOrigins = (
-  process.env.FRONTEND_URLS ||
-  process.env.FRONTEND_URL ||
-  ""
-)
-  .split(",")
-  .map((origin) =>
-    origin
-      .trim()
-      .replace(
-        /\/$/,
-        ""
-      )
-  )
-  .filter(Boolean);
-
-const allowedOrigins =
-  configuredOrigins.length >
-  0
-    ? configuredOrigins
-    : developmentOrigins;
-
-app.use(
-  cors({
-    origin(
-      origin,
-      callback
-    ) {
-      if (!origin) {
-        return callback(
-          null,
-          true
-        );
-      }
-
-      const normalizedOrigin =
-        origin.replace(
-          /\/$/,
-          ""
-        );
-
-      if (
-        allowedOrigins.includes(
-          normalizedOrigin
-        )
-      ) {
-        return callback(
-          null,
-          true
-        );
-      }
-
-      console.warn(
-        `Blocked CORS origin: ${origin}`
-      );
-
-      return callback(
-        new Error(
-          "Origin not allowed by CORS."
-        )
-      );
-    },
-
-    methods: [
-      "GET",
-      "POST",
-      "PUT",
-      "PATCH",
-      "DELETE",
-      "OPTIONS",
-    ],
-
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-    ],
-
-    exposedHeaders: [
-      "Content-Disposition",
-    ],
-
-    credentials: false,
-
-    optionsSuccessStatus: 204,
-  })
-);
-
-/* ============================================================
-   SECURITY
-============================================================ */
-
-app.use(
-  helmet({
-    crossOriginResourcePolicy: {
-      policy:
-        "cross-origin",
-    },
-
-    contentSecurityPolicy:
-      isProduction
-        ? undefined
-        : false,
-  })
-);
-
-/* ============================================================
-   BODY PARSERS
-============================================================ */
-
-app.use(
-  express.json({
-    limit: "1mb",
-    strict: true,
-  })
-);
-
-app.use(
-  express.urlencoded({
-    extended: false,
-    limit: "1mb",
-  })
-);
-
-/* ============================================================
-   GENERAL RATE LIMIT
-============================================================ */
-
-const apiLimiter =
-  rateLimit({
-    windowMs:
-      15 * 60 * 1000,
-
-    limit:
-      isProduction
-        ? 300
-        : 1000,
-
-    standardHeaders:
-      "draft-8",
-
-    legacyHeaders:
-      false,
-
+function limit(max, windowMs = 15 * 60 * 1000) {
+  return rateLimit({
+    windowMs,
+    limit: max,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
     message: {
-      status:
-        "error",
-
-      message:
-        "Too many requests. Please try again later.",
-    },
-
-    handler(
-      req,
-      res,
-      next,
-      options
-    ) {
-      return res
-        .status(
-          options.statusCode
-        )
-        .json(
-          options.message
-        );
-    },
-
-    skip(req) {
-      return (
-        req.path ===
-        "/health"
-      );
+      status: "error",
+      message: "Too many requests. Please try again later.",
     },
   });
-
-/* ============================================================
-   ADMIN LOGIN LIMIT
-============================================================ */
-
-const adminLoginLimiter =
-  rateLimit({
-    windowMs:
-      15 * 60 * 1000,
-
-    limit: 5,
-
-    standardHeaders:
-      "draft-8",
-
-    legacyHeaders:
-      false,
-
-    message: {
-      status:
-        "error",
-
-      message:
-        "Too many login attempts. Please try again later.",
-    },
-
-    handler(
-      req,
-      res,
-      next,
-      options
-    ) {
-      return res
-        .status(
-          options.statusCode
-        )
-        .json(
-          options.message
-        );
-    },
+}
+export function createApp(env = process.env) {
+  const app = express(),
+    origins = allowedOrigins(env);
+  app.disable("x-powered-by");
+  if (env.TRUST_PROXY === "true") app.set("trust proxy", 1);
+  app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
+  app.use("/api", (_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
   });
-
-/* ============================================================
-   PAYMENT LIMIT
-============================================================ */
-
-const paymentLimiter =
-  rateLimit({
-    windowMs:
-      15 * 60 * 1000,
-
-    limit: 30,
-
-    standardHeaders:
-      "draft-8",
-
-    legacyHeaders:
-      false,
-
-    message: {
-      status:
-        "error",
-
-      message:
-        "Too many payment requests. Please try again later.",
-    },
-
-    handler(
-      req,
-      res,
-      next,
-      options
-    ) {
-      return res
-        .status(
-          options.statusCode
-        )
-        .json(
-          options.message
+  app.use(
+    cors({
+      origin(value, cb) {
+        if (!value || origins.has(value)) return cb(null, true);
+        return cb(
+          Object.assign(new Error("Request origin is not allowed."), {
+            status: 403,
+          }),
         );
-    },
-  });
-
-/* ============================================================
-   ROOT
-============================================================ */
-
-app.get(
-  "/",
-  (req, res) => {
-    return res.json({
+      },
+      methods: ["GET", "POST", "PATCH", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+      exposedHeaders: ["Content-Disposition"],
+    }),
+  );
+  app.get("/", (_req, res) =>
+    res.json({
       status: "ok",
-
-      message:
-        "A&A Online Services backend is running",
-
-      environment:
-        NODE_ENV,
-
-      version:
-        "1.0.0",
-    });
-  }
-);
-app.use(
-  "/api/applications",
-  applicationsRouter
-);
-/* ============================================================
-   HEALTH
-============================================================ */
-
-app.get(
-  "/api/health",
-  (req, res) => {
-    return res.json({
+      message: "A&A Online Services backend is running",
+    }),
+  );
+  app.get("/api/health", (_req, res) =>
+    res.json({
       status: "ok",
-
-      message:
-        "A&A Online Services backend is running",
-
-      environment:
-        NODE_ENV,
-
-      timestamp:
-        new Date().toISOString(),
-    });
-  }
-);
-
-/* ============================================================
-   API LIMIT
-============================================================ */
-
-app.use(
-  "/api",
-  apiLimiter
-);
-
-/* ============================================================
-   ADMIN LOGIN
-============================================================ */
-
-app.use(
-  "/api/admin/login",
-  adminLoginLimiter
-);
-
-/* ============================================================
-   PAYMENTS
-============================================================ */
-
-app.use(
-  "/api/payments",
-  paymentLimiter,
-  paymentRouter
-);
-
-/* ============================================================
-   ORDERS
-============================================================ */
-
-app.use(
-  "/api/orders",
-  ordersRouter
-);
-
-/* ============================================================
-   ENQUIRIES
-============================================================ */
-
-app.use(
-  "/api/enquiries",
-  enquiriesRouter
-);
-
-/* ============================================================
-   ADMIN
-============================================================ */
-
-app.use(
-  "/api/admin",
-  adminRouter
-);
-
-/* ============================================================
-   LIVE GOVERNMENT DATA
-============================================================ */
-
-app.use(
-  "/api/opportunities",
-  opportunitiesRouter
-);
-
-/* ============================================================
-   404
-============================================================ */
-
-app.use(
-  (req, res) => {
-    return res
-      .status(404)
-      .json({
-        status:
-          "error",
-
-        message:
-          "Route not found",
-
-        path:
-          req.originalUrl,
-      });
-  }
-);
-
-/* ============================================================
-   GLOBAL ERROR HANDLER
-============================================================ */
-
-app.use(
-  (
-    error,
-    req,
-    res,
-    next
-  ) => {
-    console.error(
-      "Unhandled backend error:",
-      error
-    );
-
-    if (
-      res.headersSent
-    ) {
-      return next(
-        error
-      );
-    }
-
-    if (
-      error?.message ===
-      "Origin not allowed by CORS."
-    ) {
-      return res
-        .status(403)
-        .json({
-          status:
-            "error",
-
-          message:
-            "Request origin is not allowed.",
-        });
-    }
-
-    if (
-      error?.name ===
-      "MulterError"
-    ) {
-      return res
-        .status(400)
-        .json({
-          status:
-            "error",
-
-          message:
-            error.message ||
-            "File upload error.",
-        });
-    }
-
-    const statusCode =
-      Number.isInteger(
-        error?.statusCode
-      ) &&
-      error.statusCode >=
-        400 &&
-      error.statusCode <
-        600
-        ? error.statusCode
-        : 500;
-
-    return res
-      .status(
-        statusCode
-      )
-      .json({
-        status:
-          "error",
-
-        message:
-          statusCode >=
-          500
-            ? "Internal server error."
-            : error?.message ||
-              "Request failed.",
-      });
-  }
-);
-
-/* ============================================================
-   START SERVER
-============================================================ */
-
-const server =
-  app.listen(
-    PORT,
-    () => {
-      console.log(
-        "================================="
-      );
-
-      console.log(
-        "A&A BACKEND RUNNING"
-      );
-
-      console.log(
-        `PORT: ${PORT}`
-      );
-
-      console.log(
-        `ENVIRONMENT: ${NODE_ENV}`
-      );
-
-      console.log(
-        `CORS ORIGINS: ${allowedOrigins.join(
-          ", "
-        )}`
-      );
-
-      console.log(
-        "PAYMENTS: /api/payments"
-      );
-
-      console.log(
-        "WEBHOOK: /api/payments/webhook"
-      );
-
-      console.log(
-        "GOVERNMENT DATA: /api/opportunities"
-      );
-
-      console.log(
-        "================================="
-      );
-    }
+      message: "A&A Online Services backend is running",
+      timestamp: new Date().toISOString(),
+    }),
   );
 
-/* ============================================================
-   GRACEFUL SHUTDOWN
-============================================================ */
+  // The signature covers the exact, uncompressed provider bytes. This route
+  // must run before express.json and has its own quota, not the checkout quota.
+  app.post(
+    "/api/payments/webhook",
+    limit(240, 60 * 1000),
+    express.raw({ type: "application/json", limit: "128kb", inflate: false }),
+    (req, res, next) => {
+      if (!req.is("application/json"))
+        return res
+          .status(415)
+          .json({ status: "error", message: "Expected a JSON webhook." });
+      next();
+    },
+    webhook,
+  );
+  app.use("/api", limit(env.NODE_ENV === "production" ? 300 : 1000));
+  app.use("/api/admin/login", limit(5));
+  app.use(["/api/orders/create", "/api/applications/create"], limit(12));
+  app.use(
+    ["/api/orders/track", "/api/enquiries/track", "/api/applications/track"],
+    limit(30),
+  );
+  app.use("/api/payments", limit(30));
+  app.use(
+    express.json({ limit: "64kb", strict: true }),
+    express.urlencoded({ extended: false, limit: "16kb", parameterLimit: 32 }),
+  );
+  app.use("/api/applications", applications);
+  app.use("/api/payments", payments);
+  app.use("/api/orders", orders);
+  app.use("/api/enquiries", enquiries);
+  app.use("/api/admin", admin);
+  app.use("/api/opportunities", opportunities);
+  app.use((_req, res) =>
+    res.status(404).json({ status: "error", message: "Route not found." }),
+  );
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status ?? error.statusCode;
+    if (status === 403)
+      return res
+        .status(403)
+        .json({ status: "error", message: "Request origin is not allowed." });
+    if (status === 413 || status === 415 || status === 400)
+      return res
+        .status(status)
+        .json({
+          status: "error",
+          message: "Invalid or unsupported request body.",
+        });
+    console.error("API request failed");
+    return res
+      .status(500)
+      .json({ status: "error", message: "Internal server error." });
+  });
+  return app;
+}
 
-let shuttingDown =
-  false;
-
-const shutdown =
-  (signal) => {
-    if (
-      shuttingDown
-    ) {
-      return;
-    }
-
-    shuttingDown =
-      true;
-
-    console.log(
-      `${signal} received. Shutting down server...`
-    );
-
-    server.close(
-      (error) => {
-        if (error) {
-          console.error(
-            "Server shutdown error:",
-            error
-          );
-
-          process.exit(1);
-        }
-
-        console.log(
-          "HTTP server closed."
-        );
-
-        process.exit(0);
-      }
-    );
-
-    setTimeout(
-      () => {
-        console.error(
-          "Forced shutdown after timeout."
-        );
-
-        process.exit(1);
-      },
-      10000
-    ).unref();
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const port = Number(process.env.PORT) || 5000;
+  const server = createApp().listen(port, () =>
+    console.log("A&A API listening on port " + port),
+  );
+  server.requestTimeout = 60000;
+  server.headersTimeout = 15000;
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 10000).unref();
   };
-
-process.on(
-  "SIGTERM",
-  () =>
-    shutdown(
-      "SIGTERM"
-    )
-);
-
-process.on(
-  "SIGINT",
-  () =>
-    shutdown(
-      "SIGINT"
-    )
-);
-
-process.on(
-  "unhandledRejection",
-  (reason) => {
-    console.error(
-      "Unhandled promise rejection:",
-      reason
-    );
-  }
-);
-
-process.on(
-  "uncaughtException",
-  (error) => {
-    console.error(
-      "Uncaught exception:",
-      error
-    );
-
-    shutdown(
-      "uncaughtException"
-    );
-  }
-);
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+}

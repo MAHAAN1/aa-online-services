@@ -1,31 +1,14 @@
-import dotenv from "dotenv";
+import "dotenv/config";
 import { createClient } from "@supabase/supabase-js";
-
-dotenv.config({
-  path: "./.env",
+const { SUPABASE_URL: url, SUPABASE_SERVICE_ROLE_KEY: key } = process.env;
+if (!url || !key)
+  throw new Error("Configure the Supabase URL and server-only service key.");
+if (process.env.NODE_ENV === "production" && !url.startsWith("https://"))
+  throw new Error("Production Supabase requires HTTPS.");
+export const supabase = createClient(url, key, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false,
+  },
 });
-
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceRoleKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-console.log("Supabase URL:", supabaseUrl ? "LOADED" : "MISSING");
-console.log(
-  "Supabase service key:",
-  supabaseServiceRoleKey ? "LOADED" : "MISSING"
-);
-
-if (!supabaseUrl) {
-  throw new Error("SUPABASE_URL is missing from backend/.env");
-}
-
-if (!supabaseServiceRoleKey) {
-  throw new Error(
-    "SUPABASE_SERVICE_ROLE_KEY is missing from backend/.env"
-  );
-}
-
-export const supabase = createClient(
-  supabaseUrl,
-  supabaseServiceRoleKey
-);

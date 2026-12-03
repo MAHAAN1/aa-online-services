@@ -1,1294 +1,275 @@
+import "dotenv/config";
 import express from "express";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import Razorpay from "razorpay";
-
 import { supabase } from "../services/supabase.js";
+import { requireCheckout } from "../security/tokens.js";
 
 const router = express.Router();
-
-const KEY_ID =
-  process.env.RAZORPAY_KEY_ID;
-
-const KEY_SECRET =
-  process.env.RAZORPAY_KEY_SECRET;
-
-const WEBHOOK_SECRET =
-  process.env.RAZORPAY_WEBHOOK_SECRET;
-
-const PAYMENT_CURRENCY = "INR";
-
-if (!KEY_ID || !KEY_SECRET) {
-  throw new Error(
-    "RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are required."
+const keyId = process.env.RAZORPAY_KEY_ID,
+  keySecret = process.env.RAZORPAY_KEY_SECRET,
+  webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+if (
+  !keyId ||
+  !keySecret ||
+  (process.env.NODE_ENV === "production" && !webhookSecret)
+)
+  throw new Error("Configure Razorpay credentials and the webhook secret.");
+const gateway = new Razorpay({ key_id: keyId, key_secret: keySecret });
+const columns =
+  "id,order_number,customer_name,phone,customer_email,amount,status,payment_status,paid_amount,razorpay_order_id,razorpay_payment_id";
+const err = (res, status, message) =>
+  res.status(status).json({ status: "error", message });
+const unavailable = (res) =>
+  err(
+    res,
+    503,
+    "Payment service is unavailable. Check order status before retrying.",
   );
-}
-
-const razorpay = new Razorpay({
-  key_id: KEY_ID,
-  key_secret: KEY_SECRET,
-});
-
-// ======================================================
-// HELPERS
-// ======================================================
-
-const safeEqual = (
-  received,
-  expected
-) => {
-  if (
-    typeof received !== "string" ||
-    typeof expected !== "string"
-  ) {
+const queryOrder = async (key, value) => {
+  const { data, error } = await supabase
+    .from("orders")
+    .select(columns)
+    .eq(key, value)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+};
+const amountOf = (order) => Math.round(Number(order.amount) * 100);
+const validAmount = (n) => Number.isSafeInteger(n) && n > 0;
+const validId = (id) =>
+  typeof id === "string" && id.length > 0 && id.length <= 128;
+const validSignature = (value, bytes, key) => {
+  if (!key || typeof value !== "string" || !/^[a-f0-9]{64}$/i.test(value))
     return false;
-  }
-
-  const receivedBuffer =
-    Buffer.from(received, "utf8");
-
-  const expectedBuffer =
-    Buffer.from(expected, "utf8");
-
-  if (
-    receivedBuffer.length !==
-    expectedBuffer.length
-  ) {
-    return false;
-  }
-
   return crypto.timingSafeEqual(
-    receivedBuffer,
-    expectedBuffer
+    Buffer.from(value, "hex"),
+    crypto.createHmac("sha256", key).update(bytes).digest(),
   );
 };
+const ownedGatewayOrder = (remote, order) =>
+  remote &&
+  remote.id === order.razorpay_order_id &&
+  remote.currency === "INR" &&
+  validAmount(amountOf(order)) &&
+  Number(remote.amount) === amountOf(order) &&
+  remote.notes?.internal_order_id === String(order.id) &&
+  remote.notes?.order_number === order.order_number;
+const receipt = (order) => ({
+  order_number: order.order_number,
+  amount: order.amount,
+  status: order.status,
+  payment_status: order.payment_status,
+  paid_amount: order.paid_amount,
+});
+const replyPaid = (res, order) =>
+  res.json({
+    status: "ok",
+    message: "Payment verified successfully.",
+    payment_status: "paid",
+    payment_id: order.razorpay_payment_id,
+    amount_rupees: order.paid_amount,
+    currency: "INR",
+    order: receipt(order),
+  });
 
-const generatePaymentSignature = (
-  razorpayOrderId,
-  razorpayPaymentId
-) =>
-  crypto
-    .createHmac(
-      "sha256",
-      KEY_SECRET
-    )
-    .update(
-      `${razorpayOrderId}|${razorpayPaymentId}`
-    )
-    .digest("hex");
-
-const amountToPaise = (
-  amount
-) => {
-  const value =
-    Number(amount);
-
-  if (
-    !Number.isFinite(value) ||
-    value <= 0
-  ) {
-    return null;
-  }
-
-  return Math.round(
-    value * 100
-  );
-};
-
-const normalizePaymentStatus = (
-  status
-) =>
-  String(
-    status || ""
-  ).toLowerCase();
-
-const isValidOrderId = (
-  value
-) =>
-  typeof value ===
-    "string" &&
-  value.trim().length > 0;
-
-// ======================================================
-// TEST
-// ======================================================
-
-router.get(
-  "/test",
-  (req, res) => {
-    return res.json({
-      status: "ok",
-      message:
-        "Payment route is working.",
-    });
-  }
+// Both callbacks and webhook deliveries use the same atomic state transition.
+// The provider order ID is persisted before the client is allowed to pay.
+async function markPaid(order, payment) {
+  if (order.payment_status === "paid")
+    return order.razorpay_payment_id === payment.id ? order : null;
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("orders")
+    .update({
+      payment_status: "paid",
+      paid_amount: amountOf(order) / 100,
+      razorpay_payment_id: payment.id,
+      paid_at: now,
+      updated_at: now,
+    })
+    .eq("id", order.id)
+    .eq("razorpay_order_id", order.razorpay_order_id)
+    .neq("payment_status", "paid")
+    .select(columns)
+    .maybeSingle();
+  if (error) throw error;
+  if (data) return data;
+  const latest = await queryOrder("id", order.id);
+  return latest?.payment_status === "paid" &&
+    latest.razorpay_payment_id === payment.id
+    ? latest
+    : null;
+}
+router.get("/test", (_req, res) =>
+  res.json({ status: "ok", message: "Payment route is working." }),
 );
-
-// ======================================================
-// CREATE RAZORPAY ORDER
-// ======================================================
-//
-// Frontend sends ONLY internal order_id.
-// Amount is always taken from Supabase.
-// Never trust an amount supplied by browser.
-// ======================================================
-
-router.post(
-  "/create",
-  async (req, res) => {
-    try {
-      const {
-        order_id,
-      } = req.body || {};
-
-      if (
-        !isValidOrderId(
-          order_id
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Order ID is required.",
-        });
-      }
-
-      const {
-        data: order,
-        error,
-      } =
-        await supabase
-          .from("orders")
-          .select(`
-            id,
-            order_number,
-            customer_name,
-            customer_email,
-            phone,
-            amount,
-            payment_status,
-            status
-          `)
-          .eq(
-            "id",
-            order_id.trim()
-          )
-          .maybeSingle();
-
-      if (error) {
-        console.error(
-          "Payment order lookup error:",
-          error
-        );
-
-        return res.status(500).json({
-          status: "error",
-          message:
-            "Unable to load order for payment.",
-        });
-      }
-
-      if (!order) {
-        return res.status(404).json({
-          status: "error",
-          message:
-            "Order not found.",
-        });
-      }
-
-      if (
-        normalizePaymentStatus(
-          order.payment_status
-        ) === "paid"
-      ) {
-        return res.status(409).json({
-          status: "error",
-          code:
-            "ALREADY_PAID",
-          message:
-            "This order has already been paid.",
-        });
-      }
-
-      const amount =
-        amountToPaise(
-          order.amount
-        );
-
-      if (!amount) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid order amount.",
-        });
-      }
-
-      const razorpayOrder =
-        await razorpay.orders.create({
-          amount,
-
-          currency:
-            PAYMENT_CURRENCY,
-
-          receipt:
-            String(
-              order.order_number
-            ).slice(
-              0,
-              40
-            ),
-
-          notes: {
-            internal_order_id:
-              String(
-                order.id
-              ),
-
-            order_number:
-              String(
-                order.order_number
-              ),
-          },
-        });
-
-      return res.status(201).json({
-        status: "ok",
-
-        payment: {
-          key_id:
-            KEY_ID,
-
-          razorpay_order_id:
-            razorpayOrder.id,
-
-          amount:
-            razorpayOrder.amount,
-
-          currency:
-            razorpayOrder.currency,
-
-          receipt:
-            razorpayOrder.receipt,
-
-          order_id:
-            order.id,
-
-          order_number:
-            order.order_number,
-
-          customer_name:
-            order.customer_name,
-
-          customer_email:
-            order.customer_email,
-
-          phone:
-            order.phone,
+router.post("/create", requireCheckout, async (req, res) => {
+  try {
+    let order = await queryOrder("id", req.body.order_id);
+    if (!order) return err(res, 404, "Order not found.");
+    if (order.payment_status === "paid" || order.status === "cancelled")
+      return err(res, 409, "This order cannot be paid.");
+    const amount = amountOf(order);
+    if (!validAmount(amount))
+      return err(res, 409, "This order is not ready for payment.");
+    let remote;
+    if (!order.razorpay_order_id) {
+      remote = await gateway.orders.create({
+        amount,
+        currency: "INR",
+        receipt: order.order_number.slice(0, 40),
+        notes: {
+          internal_order_id: String(order.id),
+          order_number: order.order_number,
         },
       });
-    } catch (error) {
-      console.error(
-        "Create Razorpay order error:",
-        error
-      );
-
-      return res.status(500).json({
-        status: "error",
-        message:
-          "Unable to create payment order.",
-      });
+      if (!validId(remote.id)) return unavailable(res);
+      const { data, error } = await supabase
+        .from("orders")
+        .update({ razorpay_order_id: remote.id })
+        .eq("id", order.id)
+        .is("razorpay_order_id", null)
+        .neq("payment_status", "paid")
+        .select(columns)
+        .maybeSingle();
+      if (error) throw error;
+      order = data ?? (await queryOrder("id", order.id));
+      if (
+        !order ||
+        order.payment_status === "paid" ||
+        order.status === "cancelled"
+      )
+        return err(res, 409, "This order cannot be paid.");
     }
+    if (remote?.id !== order.razorpay_order_id)
+      remote = await gateway.orders.fetch(order.razorpay_order_id);
+    if (!ownedGatewayOrder(remote, order))
+      return err(res, 409, "Payment details do not match this order.");
+    return res
+      .status(201)
+      .json({
+        status: "ok",
+        payment: {
+          key_id: keyId,
+          razorpay_order_id: remote.id,
+          amount,
+          currency: "INR",
+          receipt: remote.receipt,
+          order_id: order.id,
+          order_number: order.order_number,
+          customer_name: order.customer_name,
+          customer_email: order.customer_email,
+          phone: order.phone,
+        },
+      });
+  } catch {
+    return unavailable(res);
   }
-);
-
-// ======================================================
-// VERIFY PAYMENT
-// ======================================================
-//
-// Performs all of these checks:
-//
-// 1. Internal order exists
-// 2. Razorpay order exists
-// 3. Razorpay order belongs to internal order
-// 4. Amount matches
-// 5. Currency matches
-// 6. Signature matches
-// 7. Payment belongs to Razorpay order
-// 8. Payment amount matches
-// 9. Payment is captured
-// 10. Database records payment details
-// ======================================================
-
-router.post(
-  "/verify",
-  async (req, res) => {
-    try {
-      const {
-        order_id,
-        razorpay_order_id,
-        razorpay_payment_id,
+});
+router.post("/verify", requireCheckout, async (req, res) => {
+  const {
+    order_id,
+    razorpay_order_id,
+    razorpay_payment_id,
+    razorpay_signature,
+  } = req.body;
+  if (!validId(razorpay_order_id) || !validId(razorpay_payment_id))
+    return err(res, 400, "Incomplete payment verification data.");
+  try {
+    const order = await queryOrder("id", order_id);
+    if (!order) return err(res, 404, "Order not found.");
+    if (
+      order.razorpay_order_id !== razorpay_order_id ||
+      !validSignature(
         razorpay_signature,
-      } = req.body || {};
-
-      if (
-        !isValidOrderId(
-          order_id
-        ) ||
-        typeof razorpay_order_id !==
-          "string" ||
-        typeof razorpay_payment_id !==
-          "string" ||
-        typeof razorpay_signature !==
-          "string" ||
-        !razorpay_order_id.trim() ||
-        !razorpay_payment_id.trim() ||
-        !razorpay_signature.trim()
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Incomplete payment verification data.",
-        });
-      }
-
-      const normalizedOrderId =
-        order_id.trim();
-
-      const normalizedRazorpayOrderId =
-        razorpay_order_id.trim();
-
-      const normalizedPaymentId =
-        razorpay_payment_id.trim();
-
-      const normalizedSignature =
-        razorpay_signature.trim();
-
-      // --------------------------------------------------
-      // LOAD INTERNAL ORDER
-      // --------------------------------------------------
-
-      const {
-        data: order,
-        error: orderError,
-      } =
-        await supabase
-          .from("orders")
-          .select(`
-            id,
-            order_number,
-            customer_name,
-            customer_email,
-            phone,
-            amount,
-            payment_status,
-            status
-          `)
-          .eq(
-            "id",
-            normalizedOrderId
-          )
-          .maybeSingle();
-
-      if (orderError) {
-        console.error(
-          "Payment verification order lookup error:",
-          orderError
-        );
-
-        return res.status(500).json({
-          status: "error",
-          message:
-            "Unable to verify payment order.",
-        });
-      }
-
-      if (!order) {
-        return res.status(404).json({
-          status: "error",
-          message:
-            "Order not found.",
-        });
-      }
-
-      // --------------------------------------------------
-      // IDEMPOTENT RESPONSE
-      // --------------------------------------------------
-
-      if (
-        normalizePaymentStatus(
-          order.payment_status
-        ) === "paid"
-      ) {
-        return res.json({
-          status: "ok",
-
-          message:
-            "Payment is already verified.",
-
-          payment_status:
-            "paid",
-
-          order,
-        });
-      }
-
-      // --------------------------------------------------
-      // FETCH RAZORPAY ORDER
-      // --------------------------------------------------
-
-      const razorpayOrder =
-        await razorpay.orders.fetch(
-          normalizedRazorpayOrderId
-        );
-
-      if (
-        !razorpayOrder ||
-        razorpayOrder.id !==
-          normalizedRazorpayOrderId
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Razorpay order verification failed.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY INTERNAL ORDER ID
-      // --------------------------------------------------
-
-      const razorpayInternalOrderId =
-        razorpayOrder.notes
-          ?.internal_order_id;
-
-      if (
-        razorpayInternalOrderId &&
-        String(
-          razorpayInternalOrderId
-        ) !==
-          String(
-            order.id
-          )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Razorpay order does not belong to this order.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY ORDER NUMBER
-      // --------------------------------------------------
-
-      const razorpayOrderNumber =
-        razorpayOrder.notes
-          ?.order_number;
-
-      if (
-        razorpayOrderNumber &&
-        String(
-          razorpayOrderNumber
-        ) !==
-          String(
-            order.order_number
-          )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Razorpay order reference mismatch.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY AMOUNT
-      // --------------------------------------------------
-
-      const expectedAmount =
-        amountToPaise(
-          order.amount
-        );
-
-      if (
-        !expectedAmount
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid internal order amount.",
-        });
-      }
-
-      if (
-        Number(
-          razorpayOrder.amount
-        ) !==
-        Number(
-          expectedAmount
-        )
-      ) {
-        console.error(
-          "Payment amount mismatch:",
-          {
-            database:
-              expectedAmount,
-
-            razorpay:
-              razorpayOrder.amount,
-
-            order_id:
-              order.id,
-          }
-        );
-
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Payment amount does not match the order.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY CURRENCY
-      // --------------------------------------------------
-
-      if (
-        razorpayOrder.currency !==
-        PAYMENT_CURRENCY
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Payment currency does not match the order currency.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY SIGNATURE
-      // --------------------------------------------------
-
-      const expectedSignature =
-        generatePaymentSignature(
-          razorpayOrder.id,
-          normalizedPaymentId
-        );
-
-      if (
-        !safeEqual(
-          normalizedSignature,
-          expectedSignature
-        )
-      ) {
-        console.error(
-          "Invalid Razorpay payment signature."
-        );
-
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Payment verification failed.",
-        });
-      }
-
-      // --------------------------------------------------
-      // FETCH PAYMENT DIRECTLY FROM RAZORPAY
-      // --------------------------------------------------
-
-      const payment =
-        await razorpay.payments.fetch(
-          normalizedPaymentId
-        );
-
-      if (!payment) {
-        return res.status(404).json({
-          status: "error",
-          message:
-            "Razorpay payment not found.",
-        });
-      }
-
-      // --------------------------------------------------
-      // PAYMENT → ORDER CHECK
-      // --------------------------------------------------
-
-      if (
-        payment.order_id !==
-        razorpayOrder.id
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Payment is not linked to this order.",
-        });
-      }
-
-      // --------------------------------------------------
-      // PAYMENT AMOUNT CHECK
-      // --------------------------------------------------
-
-      if (
-        Number(
-          payment.amount
-        ) !==
-        Number(
-          expectedAmount
-        )
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Paid amount does not match order amount.",
-        });
-      }
-
-      // --------------------------------------------------
-      // PAYMENT CURRENCY CHECK
-      // --------------------------------------------------
-
-      if (
-        payment.currency !==
-        PAYMENT_CURRENCY
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Paid currency does not match order currency.",
-        });
-      }
-
-      // --------------------------------------------------
-      // CAPTURED ONLY
-      // --------------------------------------------------
-
-      const paymentStatus =
-        normalizePaymentStatus(
-          payment.status
-        );
-
-      if (
-        paymentStatus !==
-        "captured"
-      ) {
-        if (
-          paymentStatus ===
-          "failed"
-        ) {
-          return res.status(402).json({
-            status: "error",
-
-            message:
-              "Payment failed.",
-
-            payment_status:
-              payment.status,
-
-            order,
-          });
-        }
-
-        return res.status(202).json({
+        order.razorpay_order_id + "|" + razorpay_payment_id,
+        keySecret,
+      )
+    )
+      return err(res, 400, "Payment verification failed.");
+    if (order.payment_status === "paid")
+      return order.razorpay_payment_id === razorpay_payment_id
+        ? replyPaid(res, order)
+        : err(res, 409, "Payment reference does not match.");
+    const remote = await gateway.orders.fetch(order.razorpay_order_id);
+    if (!ownedGatewayOrder(remote, order))
+      return err(res, 400, "Payment details do not match.");
+    const payment = await gateway.payments.fetch(razorpay_payment_id);
+    if (
+      !payment ||
+      payment.id !== razorpay_payment_id ||
+      payment.order_id !== order.razorpay_order_id ||
+      payment.currency !== "INR" ||
+      Number(payment.amount) !== amountOf(order)
+    )
+      return err(res, 400, "Payment details do not match.");
+    if (payment.status === "failed") return err(res, 402, "Payment failed.");
+    if (payment.status !== "captured")
+      return res
+        .status(202)
+        .json({
           status: "pending",
-
-          message:
-            "Payment is authorized but not yet captured.",
-
-          payment_status:
-            payment.status,
-
-          order,
+          payment_status: "pending",
+          message: "Payment is awaiting capture.",
         });
-      }
-
-      // --------------------------------------------------
-      // UPDATE DATABASE
-      // --------------------------------------------------
-
-      const {
-        data: updatedOrder,
-        error: updateError,
-      } =
-        await supabase
-          .from("orders")
-          .update({
-            payment_status:
-              "paid",
-
-            paid_amount:
-              Number(
-                payment.amount
-              ) / 100,
-
-            razorpay_order_id:
-              razorpayOrder.id,
-
-            razorpay_payment_id:
-              normalizedPaymentId,
-
-            paid_at:
-              new Date().toISOString(),
-
-            updated_at:
-              new Date().toISOString(),
-          })
-          .eq(
-            "id",
-            order.id
-          )
-          .select()
-          .single();
-
-      if (updateError) {
-        console.error(
-          "Payment database update error:",
-          updateError
-        );
-
-        return res.status(500).json({
-          status: "error",
-
-          code:
-            "PAYMENT_VERIFIED_DATABASE_UPDATE_FAILED",
-
-          message:
-            "Payment was verified but order status could not be updated.",
-        });
-      }
-
-      // --------------------------------------------------
-      // SUCCESS
-      // --------------------------------------------------
-
-      return res.json({
-        status: "ok",
-
-        message:
-          "Payment verified successfully.",
-
-        payment_status:
-          "paid",
-
-        payment_id:
-          normalizedPaymentId,
-
-        razorpay_order_id:
-          razorpayOrder.id,
-
-        amount:
-          payment.amount,
-
-        amount_rupees:
-          Number(
-            payment.amount
-          ) / 100,
-
-        currency:
-          payment.currency,
-
-        order:
-          updatedOrder,
-      });
-    } catch (error) {
-      console.error(
-        "Payment verification error:",
-        error
-      );
-
-      if (
-        error?.statusCode ===
-          400 ||
-        error?.statusCode ===
-          404
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid Razorpay payment information.",
-        });
-      }
-
-      return res.status(500).json({
-        status: "error",
-        message:
-          "Unable to verify payment.",
-      });
-    }
+    const updated = await markPaid(order, payment);
+    return updated
+      ? replyPaid(res, updated)
+      : err(res, 409, "Check your order status before retrying.");
+  } catch {
+    return unavailable(res);
   }
-);
+});
 
-// ======================================================
-// RAZORPAY WEBHOOK
-// ======================================================
-//
-// IMPORTANT:
-// req.body MUST be the raw Buffer.
-// Register express.raw() for this endpoint in server.js.
-// ======================================================
-
-router.post(
-  "/webhook",
-  async (req, res) => {
-    try {
-      if (
-        !WEBHOOK_SECRET
-      ) {
-        console.error(
-          "RAZORPAY_WEBHOOK_SECRET is not configured."
-        );
-
-        return res.status(500).json({
-          status: "error",
-          message:
-            "Webhook secret is not configured.",
-        });
-      }
-
-      const signature =
-        req.headers[
-          "x-razorpay-signature"
-        ];
-
-      if (
-        typeof signature !==
-          "string" ||
-        !signature.trim()
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Webhook signature missing.",
-        });
-      }
-
-      const rawBody =
-        Buffer.isBuffer(
-          req.body
-        )
-          ? req.body
-          : Buffer.from(
-              req.body || ""
-            );
-
-      if (
-        !rawBody.length
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Webhook body is empty.",
-        });
-      }
-
-      // --------------------------------------------------
-      // VERIFY WEBHOOK SIGNATURE
-      // --------------------------------------------------
-
-      const expectedSignature =
-        crypto
-          .createHmac(
-            "sha256",
-            WEBHOOK_SECRET
-          )
-          .update(
-            rawBody
-          )
-          .digest("hex");
-
-      if (
-        !safeEqual(
-          signature.trim(),
-          expectedSignature
-        )
-      ) {
-        console.error(
-          "Invalid Razorpay webhook signature."
-        );
-
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid webhook signature.",
-        });
-      }
-
-      // --------------------------------------------------
-      // PARSE PAYLOAD
-      // --------------------------------------------------
-
-      let payload;
-
-      try {
-        payload =
-          JSON.parse(
-            rawBody.toString(
-              "utf8"
-            )
-          );
-      } catch {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Invalid webhook payload.",
-        });
-      }
-
-      const event =
-        payload?.event;
-
-      if (
-        typeof event !==
-          "string" ||
-        !event
-      ) {
-        return res.status(400).json({
-          status: "error",
-          message:
-            "Webhook event is missing.",
-        });
-      }
-
-      const payment =
-        payload?.payload
-          ?.payment
-          ?.entity;
-
-      // ==================================================
-      // PAYMENT CAPTURED
-      // ==================================================
-
-      if (
-        event ===
-        "payment.captured"
-      ) {
-        if (!payment) {
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Payment information missing.",
-          });
-        }
-
-        const internalOrderId =
-          payment?.notes
-            ?.internal_order_id;
-
-        const orderNumber =
-          payment?.notes
-            ?.order_number;
-
-        const razorpayOrderId =
-          payment?.order_id;
-
-        const razorpayPaymentId =
-          payment?.id;
-
-        const paidAmount =
-          Number(
-            payment?.amount
-          ) / 100;
-
-        if (
-          !razorpayOrderId ||
-          !razorpayPaymentId ||
-          !Number.isFinite(
-            paidAmount
-          )
-        ) {
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Incomplete captured payment information.",
-          });
-        }
-
-        // ----------------------------------------------
-        // FIND INTERNAL ORDER
-        // ----------------------------------------------
-
-        let orderQuery =
-          supabase
-            .from("orders")
-            .select(`
-              id,
-              order_number,
-              amount,
-              payment_status
-            `);
-
-        if (
-          internalOrderId
-        ) {
-          orderQuery =
-            orderQuery.eq(
-              "id",
-              internalOrderId
-            );
-        } else if (
-          orderNumber
-        ) {
-          orderQuery =
-            orderQuery.eq(
-              "order_number",
-              orderNumber
-            );
-        } else {
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Internal order reference missing.",
-          });
-        }
-
-        const {
-          data: order,
-          error: orderError,
-        } =
-          await orderQuery
-            .maybeSingle();
-
-        if (
-          orderError
-        ) {
-          console.error(
-            "Webhook order lookup error:",
-            orderError
-          );
-
-          return res.status(500).json({
-            status: "error",
-            message:
-              "Unable to find internal order.",
-          });
-        }
-
-        if (!order) {
-          return res.status(404).json({
-            status: "error",
-            message:
-              "Internal order not found.",
-          });
-        }
-
-        // ----------------------------------------------
-        // VERIFY WEBHOOK AMOUNT
-        // ----------------------------------------------
-
-        const expectedAmount =
-          Number(
-            order.amount
-          );
-
-        if (
-          !Number.isFinite(
-            expectedAmount
-          ) ||
-          Math.round(
-            expectedAmount *
-              100
-          ) !==
-            Number(
-              payment.amount
-            )
-        ) {
-          console.error(
-            "Webhook payment amount mismatch:",
-            {
-              order_id:
-                order.id,
-
-              expected:
-                expectedAmount,
-
-              received:
-                paidAmount,
-            }
-          );
-
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Webhook payment amount does not match order amount.",
-          });
-        }
-
-        // ----------------------------------------------
-        // VERIFY CURRENCY
-        // ----------------------------------------------
-
-        if (
-          payment.currency !==
-          PAYMENT_CURRENCY
-        ) {
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Webhook payment currency mismatch.",
-          });
-        }
-
-        // ----------------------------------------------
-        // UPDATE ORDER
-        // ----------------------------------------------
-
-        const {
-          error: updateError,
-        } =
-          await supabase
-            .from("orders")
-            .update({
-              payment_status:
-                "paid",
-
-              paid_amount:
-                paidAmount,
-
-              razorpay_order_id:
-                razorpayOrderId,
-
-              razorpay_payment_id:
-                razorpayPaymentId,
-
-              paid_at:
-                new Date().toISOString(),
-
-              updated_at:
-                new Date().toISOString(),
-            })
-            .eq(
-              "id",
-              order.id
-            );
-
-        if (
-          updateError
-        ) {
-          console.error(
-            "Webhook order update error:",
-            updateError
-          );
-
-          return res.status(500).json({
-            status: "error",
-            message:
-              "Unable to update order.",
-          });
-        }
-      }
-
-      // ==================================================
-      // PAYMENT FAILED
-      // ==================================================
-
-      if (
-        event ===
-        "payment.failed"
-      ) {
-        if (!payment) {
-          return res.status(400).json({
-            status: "error",
-            message:
-              "Payment information missing.",
-          });
-        }
-
-        const internalOrderId =
-          payment?.notes
-            ?.internal_order_id;
-
-        const orderNumber =
-          payment?.notes
-            ?.order_number;
-
-        if (
-          internalOrderId
-        ) {
-          const {
-            error:
-              updateError,
-          } =
-            await supabase
-              .from("orders")
-              .update({
-                payment_status:
-                  "failed",
-
-                updated_at:
-                  new Date().toISOString(),
-              })
-              .eq(
-                "id",
-                internalOrderId
-              );
-
-          if (
-            updateError
-          ) {
-            console.error(
-              "Failed payment order update error:",
-              updateError
-            );
-
-            return res.status(500).json({
-              status: "error",
-              message:
-                "Unable to update failed payment.",
-            });
-          }
-        } else if (
-          orderNumber
-        ) {
-          const {
-            error:
-              updateError,
-          } =
-            await supabase
-              .from("orders")
-              .update({
-                payment_status:
-                  "failed",
-
-                updated_at:
-                  new Date().toISOString(),
-              })
-              .eq(
-                "order_number",
-                orderNumber
-              );
-
-          if (
-            updateError
-          ) {
-            console.error(
-              "Failed payment order-number update error:",
-              updateError
-            );
-
-            return res.status(500).json({
-              status: "error",
-              message:
-                "Unable to update failed payment.",
-            });
-          }
-        }
-      }
-
-      // ==================================================
-      // OTHER EVENTS
-      // ==================================================
-
-      return res.status(200).json({
-        status: "ok",
-      });
-    } catch (error) {
-      console.error(
-        "Razorpay webhook error:",
-        error
-      );
-
-      return res.status(500).json({
-        status: "error",
-      });
-    }
+export async function webhook(req, res) {
+  if (!webhookSecret) return unavailable(res);
+  if (
+    !Buffer.isBuffer(req.body) ||
+    !validSignature(req.get("x-razorpay-signature"), req.body, webhookSecret)
+  )
+    return err(res, 400, "Invalid webhook signature.");
+  let body;
+  try {
+    body = JSON.parse(req.body.toString("utf8"));
+  } catch {
+    return err(res, 400, "Invalid webhook payload.");
   }
-);
-
+  if (!["payment.captured", "payment.failed"].includes(body?.event))
+    return res.json({ status: "ok" });
+  const p = body.payload?.payment?.entity;
+  if (!p || !validId(p.order_id) || !validId(p.id))
+    return err(res, 400, "Incomplete payment details.");
+  try {
+    const order = await queryOrder("razorpay_order_id", p.order_id);
+    // The merchant account can also serve purchases outside this application.
+    if (!order) return res.json({ status: "ok" });
+    if (
+      p.currency !== "INR" ||
+      !validAmount(amountOf(order)) ||
+      Number(p.amount) !== amountOf(order)
+    )
+      return err(res, 400, "Payment details do not match.");
+    if (body.event === "payment.captured") {
+      if (p.status !== "captured")
+        return err(res, 400, "Unexpected payment state.");
+      if (!(await markPaid(order, p)))
+        return err(res, 409, "Payment reference does not match.");
+    } else if (p.status === "failed" && order.payment_status !== "paid") {
+      const { error } = await supabase
+        .from("orders")
+        .update({
+          payment_status: "failed",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", order.id)
+        .eq("razorpay_order_id", p.order_id)
+        .neq("payment_status", "paid");
+      if (error) throw error;
+    }
+    return res.json({ status: "ok" });
+  } catch {
+    return unavailable(res);
+  }
+}
 export default router;

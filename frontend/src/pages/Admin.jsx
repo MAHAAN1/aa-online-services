@@ -18,19 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 
-const RAW_API_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://127.0.0.1:5000/api";
-
-const API_URL = (() => {
-  const value = RAW_API_URL.replace(/\/+$/, "");
-
-  if (/\/api$/i.test(value)) {
-    return value;
-  }
-
-  return `${value}/api`;
-})();
+import { apiBase as API_URL } from "../lib/desk.js";
 
 const ORDER_STATUSES = [
   "received",
@@ -126,11 +114,10 @@ const getDocuments = (
 };
 
 export default function Admin() {
-  const [authenticated, setAuthenticated] =
-    useState(false);
-
-  const [admin, setAdmin] =
-    useState(null);
+  const [admin, setAdmin] = useState(null);
+  const [sessionError, setSessionError] = useState(API_URL ? "" : "This preview is not connected to a test API.");
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const authenticated = Boolean(admin);
 
   const [tab, setTab] =
     useState("orders");
@@ -168,43 +155,6 @@ export default function Admin() {
   const [updatingEnquiry, setUpdatingEnquiry] =
     useState(null);
 
-  useEffect(() => {
-    const savedAdmin =
-      sessionStorage.getItem(
-        "aa_admin"
-      );
-
-    const token =
-      sessionStorage.getItem(
-        "aa_admin_token"
-      );
-
-    if (!savedAdmin || !token) {
-      window.location.href =
-        "/admin/login";
-      return;
-    }
-
-    try {
-      const parsed =
-        JSON.parse(savedAdmin);
-
-      setAdmin(parsed);
-      setAuthenticated(true);
-    } catch {
-      sessionStorage.removeItem(
-        "aa_admin"
-      );
-
-      sessionStorage.removeItem(
-        "aa_admin_token"
-      );
-
-      window.location.href =
-        "/admin/login";
-    }
-  }, []);
-
   const handleUnauthorized = useCallback(
     () => {
       sessionStorage.removeItem(
@@ -215,8 +165,7 @@ export default function Admin() {
         "aa_admin_token"
       );
 
-      window.location.href =
-        "/admin/login";
+      window.location.replace("/admin/login");
     },
     []
   );
@@ -242,10 +191,7 @@ export default function Admin() {
               }
             );
 
-          if (
-            response.status ===
-            401
-          ) {
+          if ([401, 403].includes(response.status)) {
             handleUnauthorized();
             return;
           }
@@ -308,30 +254,8 @@ export default function Admin() {
     );
 
   const loadData = useCallback(
-    async () => {
+    async (signal) => {
       try {
-        setLoading(true);
-        setError("");
-
-        /*
-         * IMPORTANT:
-         *
-         * server.js:
-         *
-         * app.use("/api/orders", ordersRouter)
-         * app.use("/api/enquiries", enquiriesRouter)
-         *
-         * orders.js:
-         * router.get("/admin/all")
-         *
-         * enquiries.js:
-         * router.get("/admin/all")
-         *
-         * Therefore the final URLs are:
-         *
-         * /api/orders/admin/all
-         * /api/enquiries/admin/all
-         */
 
         const [
           ordersResponse,
@@ -341,8 +265,9 @@ export default function Admin() {
             `${API_URL}/orders/admin/all`,
             {
               method: "GET",
-              headers:
-                getAdminHeaders(),
+              cache: "no-store",
+              signal,
+              headers: getAdminHeaders(),
             }
           ),
 
@@ -350,18 +275,15 @@ export default function Admin() {
             `${API_URL}/enquiries/admin/all`,
             {
               method: "GET",
-              headers:
-                getAdminHeaders(),
+              cache: "no-store",
+              signal,
+              headers: getAdminHeaders(),
             }
           ),
         ]);
 
-        if (
-          ordersResponse.status ===
-            401 ||
-          enquiriesResponse.status ===
-            401
-        ) {
+        if (signal?.aborted) return;
+        if ([ordersResponse, enquiriesResponse].some(({status}) => [401, 403].includes(status))) {
           handleUnauthorized();
           return;
         }
@@ -408,60 +330,64 @@ export default function Admin() {
             ? enquiriesData.enquiries
             : [];
 
-        setOrders(
-          loadedOrders
-        );
+        if (signal?.aborted) return;
+        setDocuments({});
+        setOrders(loadedOrders);
 
         setEnquiries(
           loadedEnquiries
         );
 
-        /*
-         * Load exact customer requirements
-         * for every order.
-         *
-         * This is intentionally separate
-         * from the main order request so
-         * one document failure cannot hide
-         * the complete order list.
-         */
-
-        await Promise.allSettled(
-          loadedOrders.map(
-            (order) =>
-              loadOrderDocuments(
-                order.id
-              )
-          )
-        );
       } catch (err) {
-        console.error(
-          "Load admin data error:",
-          err
-        );
-
-        setError(
-          err.message ||
-            "Unable to load admin data."
-        );
+        if (!signal?.aborted) setError(err.message || "Unable to load admin data.");
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
-    [
-      handleUnauthorized,
-      loadOrderDocuments,
-    ]
+    [handleUnauthorized],
   );
 
   useEffect(() => {
-    if (authenticated) {
-      loadData();
+    if (!API_URL) return;
+    if (!sessionStorage.getItem("aa_admin_token")) {
+      handleUnauthorized();
+      return;
     }
-  }, [
-    authenticated,
-    loadData,
-  ]);
+
+    const controller = new AbortController();
+    async function verifySession() {
+      try {
+        const response = await fetch(`${API_URL}/admin/verify`, {
+          headers: getAdminHeaders(),
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if ([401, 403].includes(response.status)) {
+          handleUnauthorized();
+          return;
+        }
+        if (!response.ok) throw new Error("Could not verify staff access.");
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!data.admin?.id) throw new Error("Could not verify staff access.");
+        setAdmin(data.admin);
+        void loadData(controller.signal);
+      } catch {
+        if (!controller.signal.aborted) {
+          setSessionError("Could not verify staff access. Try again.");
+        }
+      }
+    }
+    void verifySession();
+    return () => controller.abort();
+  }, [handleUnauthorized, loadData, sessionAttempt]);
+
+  const refreshData = () => {
+    setLoading(true);
+    setError("");
+    void loadData();
+  };
 
   const updateOrderStatus =
     async (
@@ -486,10 +412,7 @@ export default function Admin() {
             }
           );
 
-        if (
-          response.status ===
-          401
-        ) {
+        if ([401, 403].includes(response.status)) {
           handleUnauthorized();
           return;
         }
@@ -564,10 +487,7 @@ export default function Admin() {
             }
           );
 
-        if (
-          response.status ===
-          401
-        ) {
+        if ([401, 403].includes(response.status)) {
           handleUnauthorized();
           return;
         }
@@ -613,101 +533,42 @@ export default function Admin() {
       }
     };
 
-  const viewDocument =
-    async (
-      document,
-      orderId
-    ) => {
-      try {
-        const token =
-          sessionStorage.getItem(
-            "aa_admin_token"
-          );
-
-        if (!token) {
-          handleUnauthorized();
-          return;
-        }
-
-        let endpoint;
-
-        if (document?.id) {
-          endpoint =
-            `${API_URL}/orders/admin/document/${document.id}`;
-        } else {
-          endpoint =
-            `${API_URL}/orders/admin/${orderId}/document`;
-        }
-
-        const response =
-          await fetch(
-            endpoint,
-            {
-              method: "GET",
-              headers: {
-                Authorization:
-                  `Bearer ${token}`,
-              },
-            }
-          );
-
-        if (
-          response.status ===
-          401
-        ) {
-          handleUnauthorized();
-          return;
-        }
-
-        const data =
-          await response.json();
-
-        if (
-          !response.ok ||
-          data.status ===
-            "error"
-        ) {
-          throw new Error(
-            data.message ||
-              "Unable to open document."
-          );
-        }
-
-        const url =
-          data.url;
-
-        if (!url) {
-          throw new Error(
-            "Document URL was not generated."
-          );
-        }
-
-        const newWindow =
-          window.open(
-            "",
-            "_blank"
-          );
-
-        if (!newWindow) {
-          throw new Error(
-            "Popup was blocked by the browser."
-          );
-        }
-
-        newWindow.location.href =
-          url;
-      } catch (err) {
-        console.error(
-          "View document error:",
-          err
-        );
-
-        setError(
-          err.message ||
-            "Unable to open document."
-        );
+  const viewDocument = async (document, orderId) => {
+    const token = sessionStorage.getItem("aa_admin_token");
+    if (!token) return handleUnauthorized();
+    const preview = window.open("", "_blank");
+    if (!preview) {
+      setError("Allow pop-ups for this site to open staff documents.");
+      return;
+    }
+    preview.opener = null;
+    try {
+      const path = document?.id
+        ? `document/${encodeURIComponent(document.id)}`
+        : `${encodeURIComponent(orderId)}/document`;
+      const response = await fetch(`${API_URL}/orders/admin/${path}`, {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if ([401, 403].includes(response.status)) {
+        preview.close();
+        handleUnauthorized();
+        return;
       }
-    };
+      const data = await response.json();
+      if (!response.ok || data.status === "error" || !data.url) {
+        throw new Error(data.message || "Unable to open document.");
+      }
+      const url = new URL(data.url);
+      if (url.protocol !== "https:" || url.username || url.password) {
+        throw new Error("The document link was not a secure storage URL.");
+      }
+      preview.location.replace(url.href);
+    } catch (err) {
+      preview.close();
+      setError(err.message || "Unable to open document.");
+    }
+  };
 
   const filteredOrders =
     useMemo(() => {
@@ -847,26 +708,39 @@ export default function Admin() {
       enquiries,
     ]);
 
-  const logout = () => {
-    sessionStorage.removeItem(
-      "aa_admin"
-    );
-
-    sessionStorage.removeItem(
-      "aa_admin_token"
-    );
-
-    window.location.href =
-      "/admin/login";
-  };
+  async function logout() {
+    let confirmed = false;
+    try {
+      const response = await fetch(API_URL + "/admin/logout", {
+        method: "POST", headers: getAdminHeaders(), cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      confirmed = response.ok || [401, 403].includes(response.status);
+    } catch {
+      // Local sign-out also works when the counter is offline.
+    }
+    sessionStorage.removeItem("aa_admin");
+    sessionStorage.removeItem("aa_admin_token");
+    window.location.replace(confirmed ? "/admin/login" : "/admin/login?notice=local-signout");
+  }
 
   if (!authenticated) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#071426] text-white">
-        <LoaderCircle
-          size={28}
-          className="animate-spin text-white/40"
-        />
+      <main className="flex min-h-screen items-center justify-center bg-[#071426] px-4 text-white">
+        {sessionError ? (
+          <div className="rounded-xl border border-white/20 p-6 text-center">
+            <p role="alert">{sessionError}</p>
+            {API_URL && <button type="button" className="mt-4 rounded-lg border border-white/30 px-4 py-2"
+              onClick={() => { setSessionError(""); setSessionAttempt((attempt) => attempt + 1); }}>
+              Retry
+            </button>}
+          </div>
+        ) : (
+          <p role="status" className="flex items-center gap-3">
+            <LoaderCircle aria-hidden="true" size={24} className="motion-safe:animate-spin" />
+            Verifying staff access…
+          </p>
+        )}
       </main>
     );
   }
@@ -912,9 +786,7 @@ export default function Admin() {
 
             <button
               type="button"
-              onClick={
-                loadData
-              }
+              onClick={refreshData}
               disabled={
                 loading
               }
@@ -1622,7 +1494,7 @@ function OrderCard({
               >
                 {loadingDocuments
                   ? "Loading..."
-                  : "Refresh"}
+                  : documentState ? "Refresh" : "Load documents"}
               </button>
 
             </div>
@@ -1642,8 +1514,9 @@ function OrderCard({
             ) : documents.length ===
               0 ? (
               <div className="rounded-xl border border-white/5 bg-white/[0.025] p-4 text-xs text-white/30">
-                No document details
-                found.
+                {documentState
+                  ? "No document details found."
+                  : "Document details are loaded only on request."}
               </div>
             ) : (
               <div className="space-y-4">
