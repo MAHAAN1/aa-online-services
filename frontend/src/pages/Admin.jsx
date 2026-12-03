@@ -708,7 +708,21 @@ export default function Admin() {
       enquiries,
     ]);
 
-  const logout = handleUnauthorized;
+  async function logout() {
+    let confirmed = false;
+    try {
+      const response = await fetch(API_URL + "/admin/logout", {
+        method: "POST", headers: getAdminHeaders(), cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      confirmed = response.ok || [401, 403].includes(response.status);
+    } catch {
+      // Local sign-out also works when the counter is offline.
+    }
+    sessionStorage.removeItem("aa_admin");
+    sessionStorage.removeItem("aa_admin_token");
+    window.location.replace(confirmed ? "/admin/login" : "/admin/login?notice=local-signout");
+  }
 
   if (!authenticated) {
     return (

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, Navigate } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -137,6 +137,8 @@ export default function AdminLogin() {
     }
   };
 
+  if (sessionStorage.getItem(ADMIN_TOKEN_KEY)) return <Navigate to="/admin" replace />;
+
   return (
     <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#071426] px-4 py-10 text-white">
 
@@ -196,6 +198,8 @@ export default function AdminLogin() {
 
         <section className="rounded-3xl border border-white/10 bg-white/[0.055] p-6 shadow-2xl backdrop-blur-xl md:p-8">
 
+          {new URLSearchParams(window.location.search).get("notice") === "local-signout" &&
+            <p role="status" className="mb-4 text-sm text-slate-200">Signed out on this device. Server sign-out could not be confirmed. Signing in again ends the previous session.</p>}
           {/* ERROR */}
 
           {error && (

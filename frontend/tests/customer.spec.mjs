@@ -815,3 +815,15 @@ test("an application recovers from fee-check downtime and requires review of a c
   await expect(paidHeading(page)).toBeVisible();
   await expect(page.getByText("₹135", { exact: true })).toBeVisible();
 });
+
+test("staff logout revokes the server session and clears the browser token", async ({ page, fixtures }) => {
+  fixtures.approveStaffLogin = true;
+  await page.goto("/admin/login");
+  await page.getByLabel("Admin email", { exact: true }).fill("qa@example.invalid");
+  await page.getByLabel("Password", { exact: true }).fill("local-test-only");
+  await page.getByRole("button", { name: /sign in/i }).click();
+  await page.getByRole("button", { name: "Logout" }).click();
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  expect(fixtures.requests.filter((r) => r.key === "POST /admin/logout")).toHaveLength(1);
+  expect(await page.evaluate(() => sessionStorage.getItem("aa_admin_token"))).toBeNull();
+});

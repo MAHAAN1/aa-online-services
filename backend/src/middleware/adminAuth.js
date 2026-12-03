@@ -23,7 +23,7 @@ export default async function adminAuth(req, res, next) {
   try {
     const { data, error } = await supabase
       .from("admin_users")
-      .select("id, email")
+      .select("id, email, current_session_id")
       .eq("id", claims.sub)
       .eq("active", true)
       .maybeSingle();
@@ -32,6 +32,9 @@ export default async function adminAuth(req, res, next) {
       return res
         .status(403)
         .json({ status: "error", message: "Admin access is unavailable." });
+    if (typeof claims.jti !== "string" || data.current_session_id !== claims.jti)
+      return res.status(401).json({ status: "error", message: "Your staff session has ended. Sign in again." });
+    req.adminSessionId = claims.jti;
     req.admin = { id: data.id, email: data.email, role: "admin" };
   } catch {
     return res

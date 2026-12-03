@@ -406,6 +406,11 @@ export const test = base.extend({
               status: "error",
               message: "Invalid credentials.",
             });
+          case "POST /admin/logout":
+            if (req.headers().authorization !== "Bearer fixture-staff-session")
+              return respond(401, { status: "error" });
+            state.approveStaffLogin = false;
+            return route.fulfill({ status: 204, headers });
           case "GET /admin/verify":
             if (
               !state.approveStaffLogin ||

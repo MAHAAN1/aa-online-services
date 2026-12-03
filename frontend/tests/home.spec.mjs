@@ -345,3 +345,18 @@ test("search, navigation, and the hero remain usable at narrow phone and tablet 
     });
   }
 });
+
+test("each service image selects its preview and its hero photo opens the matching workflow", async ({ page }) => {
+  for (const [i, service] of services.entries()) {
+    await page.goto("/");
+    const tile = headerFor(page, service);
+    if (i > 0) await tile.locator("img").click();
+    await expectSelected(page, service);
+    const hero = galleryFor(page).getByRole("link", { name: "Open " + service.name, exact: true });
+    await expect(hero).toHaveAttribute("href", service.href);
+    const photo = hero.locator("img");
+    const size = await photo.boundingBox();
+    await photo.click({ position: { x: Math.floor(size.width * .85), y: Math.floor(size.height * .52) } });
+    await expect(page).toHaveURL(new URL(service.href, page.url()).href);
+  }
+});

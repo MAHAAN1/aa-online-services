@@ -9,6 +9,8 @@ export const db = {
       id: "admin-test",
       name: "Fixture",
       email: "test@example.invalid",
+      email_key: "test@example.invalid",
+      current_session_id: null,
       active: true,
       password_hash: bcrypt.hashSync("fixture-password", 4),
     },
@@ -37,6 +39,15 @@ export const supabase = {
         error: null,
       }),
     }),
+  },
+  async rpc(name, args) {
+    if (name !== "start_admin_session") throw Error("Unexpected test RPC: " + name);
+    if (failNext.delete("admin_users:start_session"))
+      return { data: null, error: { code: "TEST_UNAVAILABLE" } };
+    const row = db.admin_users.find((user) => user.id === args.p_admin_id && user.active &&
+      user.email_key === args.p_email_key && user.password_hash === args.p_password_hash);
+    if (row) row.current_session_id = args.p_session_id;
+    return { data: Boolean(row), error: null };
   },
   from(table) {
     if (!Object.hasOwn(db, table))

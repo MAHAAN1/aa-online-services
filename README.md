@@ -4,7 +4,7 @@ Customer service desk for printing and Xerox requests, finishing, enquiries and 
 
 ## Run against an isolated shop
 
-Use Node 24.22.3. Create a separate Supabase project and run `backend/db/new-supabase.sql` only in that new, empty database. Add a staff user through a trusted administrator connection with a unique email and a bcrypt password hash. There is no built-in staff login.
+Use Node 24.22.3. Create a separate Supabase project and run `backend/db/new-supabase.sql` only in that new, empty database. Apply `backend/db/migrations/001_admin_sessions.sql` after the bootstrap. Add a staff user through a trusted administrator connection with a unique email and a bcrypt password hash. There is no built-in staff login.
 
 Configure these secrets on the API host (never on Vercel or in browser variables):
 

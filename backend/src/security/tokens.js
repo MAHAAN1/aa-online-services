@@ -27,14 +27,14 @@ const checkoutKey = scopedKey("checkout-v1");
 const subject = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 128;
 
-function issue(key, audience, sub, claims, expiresIn) {
+function issue(key, audience, sub, claims, expiresIn, sessionId = randomUUID()) {
   return jwt.sign(claims, key, {
     algorithm: "HS256",
     issuer,
     audience,
     subject: String(sub),
     expiresIn,
-    jwtid: randomUUID(),
+    jwtid: sessionId,
   });
 }
 function verify(key, audience, token, maxAge) {
@@ -48,8 +48,8 @@ function verify(key, audience, token, maxAge) {
     throw new Error("Invalid session");
   return payload;
 }
-export const issueAdmin = (id) =>
-  issue(adminKey, "admin", id, { role: "admin" }, "1h");
+export const issueAdmin = (id, sessionId) =>
+  issue(adminKey, "admin", id, { role: "admin" }, "1h", sessionId);
 export const readAdmin = (token) => verify(adminKey, "admin", token, "1h");
 export const issueCheckout = (id) =>
   issue(checkoutKey, "checkout", id, { scope: "order:pay" }, "30m");

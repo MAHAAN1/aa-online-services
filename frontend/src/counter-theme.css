@@ -7,7 +7,7 @@
   --ink: #f4f6f7;
   --muted: #bcc8cf;
   --deep: #fdad76;
-  --accent: #ffad70;
+  --accent: #ffc297;
   --accent-hover: #ffd0ac;
   --line: rgba(209, 232, 243, 0.23);
   --paper: #172027;
@@ -21,9 +21,9 @@
   );
   color-scheme: dark;
   background:
-    radial-gradient(ellipse at 76% -5%, #3c505b, transparent 45rem),
-    radial-gradient(ellipse at 10% 32%, #303b40, transparent 60rem),
-    linear-gradient(148deg, #1a2329, #151e25 67%, #10171c);
+    radial-gradient(ellipse at 86% -5%, #47443c, transparent 46rem),
+    radial-gradient(ellipse at 8% 31%, #292c28, transparent 55rem),
+    linear-gradient(148deg, #20231f, #1a1e1a 67%, #141814);
 }
 .desk :focus-visible {
   outline-color: #ffd3b1;
@@ -53,8 +53,8 @@
   .desk .desk-nav {
     background: linear-gradient(
       135deg,
-      rgba(64, 80, 90, 0.78),
-      rgba(33, 45, 54, 0.89)
+      rgba(65, 68, 59, 0.8),
+      rgba(37, 42, 36, 0.92)
     );
     backdrop-filter: blur(24px) saturate(132%);
   }
@@ -153,8 +153,8 @@
   box-shadow: inset 0 1px 2px #0b10154f;
 }
 .desk .feature-search input {
-  background: linear-gradient(155deg, #27353f, #233039);
-  border-color: #778b96;
+  background: linear-gradient(155deg, #292e29, #222721);
+  border-color: #859084;
   border-radius: 0.8rem;
 }
 .desk input::placeholder,

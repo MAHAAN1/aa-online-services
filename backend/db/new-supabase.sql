@@ -1,4 +1,5 @@
 -- Bootstrap an EMPTY, dedicated Supabase project. Existing shop databases need a reviewed migration.
+-- After this bootstrap apply db/migrations/001_admin_sessions.sql for staff sign-in.
 begin;
 create table public.admin_users (
  id uuid primary key default gen_random_uuid(), email text unique not null,
