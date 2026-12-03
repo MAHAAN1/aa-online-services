@@ -39,6 +39,7 @@ function SpotlightView({ props: { index, previous, next } }) {
         <h1>Service <em>counter<span aria-hidden="true">.</span></em></h1>
         <p className="hero-lead">Print a document, finish a report or get help with an application.</p>
         <Link className="counter-primary" to={item.to}><item.Icon size={18} aria-hidden="true" />{item.action}</Link>
+        {item.id === "print" && <a className="hero-estimate-link" href="#print-estimate">Estimate a print</a>}
       </header>
       <figcaption className="hero-caption">
         <div aria-live="polite" aria-atomic="true">

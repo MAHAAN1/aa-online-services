@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { ArrowRight, ExternalLink, Search, X } from "lucide-react";
 import { matchesFeature, request, safeUrl } from "../lib/desk";
+import PrintEstimate from "../components/PrintEstimate";
 const sources = [
   ["Aadhaar", "https://myaadhaar.uidai.gov.in/"],
   ["PAN / Income Tax", "https://www.incometax.gov.in/iec/foportal/"],
@@ -264,6 +265,7 @@ export default function Services() {
           </div>
         </section>
       )}
+      {selected === "rates" && <PrintEstimate />}
       {selected === "rates" && (
         <section className="surface">
           <h2>Print rates</h2>

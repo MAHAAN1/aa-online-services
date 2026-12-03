@@ -1,0 +1,36 @@
+.desk .print-workbench {
+  display:grid; grid-template-columns:minmax(0,1.6fr) minmax(15rem,.8fr);
+  gap:clamp(1.3rem,4vw,4rem); align-items:center;
+  padding:clamp(1rem,2.7vw,2.45rem); margin-block:2rem;
+  border:1px solid #ffffff39; border-radius:1.2rem; color:#fff7ed;
+  background:linear-gradient(117deg,#363b33df,#232921e8);
+}
+.workbench-options h2 {margin:0; font-size:clamp(1.6rem,3vw,2.65rem);line-height:1.12;letter-spacing:-.045em}
+.workbench-options > p {color:#deded0;margin:.6rem 0 1.25rem}
+.workbench-fields {display:flex;align-items:end;flex-wrap:wrap;gap:1rem}
+.workbench-fields > label,.workbench-fields fieldset {display:grid;gap:.4rem;font-size:.91rem;min-width:0;margin:0;padding:0;border:0}
+.workbench-fields legend {margin:0 0 .4rem;padding:0}
+.workbench-fields input[type=number],.workbench-fields select,.ink-switch {min-height:2.85rem;color:#fff9f0;background:#20251e;border:1px solid #8b9382;border-radius:.56rem}
+.workbench-fields input[type=number] {width:6.2rem;padding:.55rem .65rem}
+.workbench-fields select {padding:.55rem .65rem}
+.ink-switch {display:flex;align-items:stretch;padding:.18rem;gap:.15rem}
+.ink-switch label {position:relative;display:flex;cursor:pointer}
+.ink-switch input {position:absolute;opacity:0;width:1px;height:1px}
+.ink-switch span {display:flex;align-items:center;padding:.3rem .67rem;border-radius:.35rem;transition:background-color .15s ease-out}
+.ink-switch input:checked+span {background:#f7c79d;color:#302011}
+.ink-switch input:focus-visible+span {outline:3px solid #fff;outline-offset:1px}
+.workbench-ticket {position:relative;border-radius:.5rem;padding:1.1rem 1.25rem;color:#28291f;background:#f5ebd8;box-shadow:0 5px 18px #10130f44}
+.ticket-heading {display:flex;justify-content:space-between;align-items:center;color:#414535;border-bottom:1px dashed #938c77;padding-bottom:.4rem}
+.ticket-heading span:first-child {font-weight:800;letter-spacing:-.08em}
+.ticket-total {display:flex;align-items:baseline;gap:.75rem;flex-wrap:wrap;padding:.25rem 0}
+.ticket-total strong {font:italic 3.25rem/1.12 'Instrument Serif',Georgia,serif;font-variant-numeric:tabular-nums}
+.workbench-ticket p,.ticket-total span {font-size:.89rem;line-height:1.4}
+.workbench-ticket a {display:inline-flex;align-items:center;min-height:2.75rem;text-decoration:underline;text-underline-offset:.24em;font-weight:650}
+@media(max-width:740px){.desk .print-workbench {grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.ink-switch span {transition:none}}
+@media(forced-colors:active){.ink-switch input:checked+span {outline:2px solid Highlight}.workbench-ticket{border:1px solid CanvasText}}
+
+.hero-estimate-link {
+  display:inline-flex; align-items:center; min-height:2.8rem; padding-inline:.85rem;
+  color:#fff4de; font-weight:600; text-decoration:underline; text-underline-offset:.25em;
+}

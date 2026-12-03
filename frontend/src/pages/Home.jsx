@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { MessageSquare, ReceiptText } from "lucide-react";
+import PrintEstimate from "../components/PrintEstimate";
 import ServiceGallery from "../openui/ServiceGallery";
 import "@fontsource/instrument-serif/latin-400-italic.css";
 import "./GlassHome.css";
@@ -8,6 +9,7 @@ export default function Home() {
   return (
     <main className="desk-page glass-home">
       <ServiceGallery />
+      <PrintEstimate />
       <div className="counter-utilities">
         <aside className="counter-rates" aria-label="Counter rates">
           <h2><ReceiptText size={21} aria-hidden="true" /> Print &amp; copy rates</h2>
